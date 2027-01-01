@@ -4,16 +4,55 @@
 //! The contracts name the reference decoders: `gunzip`, and `stream` and `inflate` of Rattle's `examples/zlib`.
 
 use crate::twin::shim::Zeroed;
+use crate::twin::deflate::{Kernels, deflate};
+use crate::twin::adler32::Adler32;
+use crate::twin::crc32::Crc32;
 use crate::twin::gunzip::{Gunzip, Status as GzipStatus};
 use crate::twin::zencode::{Ask, Encoder, Format};
 
 /// Compresses `text` into one gzip member or one zlib stream. Level 0 only stores, and levels go up to 10.
 pub fn compress(format: Format, text: &[u8], level: u8) -> Vec<u8>
 {
+    if level == 1 {
+        return at_once(format, text);
+    }
     let mut out = Vec::zeroed(text.len() + 6 * (text.len() / 1024) + 31);
     let mut encoder = Encoder::new(format, level);
     let part = encoder.feed(text, &mut out, Ask::End);
     out.truncate(part.wrote);
+    out
+}
+
+/// Level 1 by the compressor of Rattle's `examples/zlib`, which needs the whole text and is faster for it.
+fn at_once(format: Format, text: &[u8]) -> Vec<u8>
+{
+    match format {
+        Format::Gzip => {
+            let mut crc = Crc32::new();
+            crc.update(text);
+            let mut out = framed(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255], text);
+            out.extend_from_bytes(&crc.value().to_le_bytes());
+            out.extend_from_bytes(&((text.len() % 0x1_0000_0000) as u32).to_le_bytes());
+            return out;
+        }
+        Format::Zlib => {
+            let mut sums = Adler32::new();
+            sums.update(text);
+            let mut out = framed(&[0x78, 0x9c], text);
+            out.extend_from_bytes(&sums.value().to_be_bytes());
+            return out;
+        }
+    }
+}
+
+/// A header and a deflate stream for `text`, with room for a trailer.
+fn framed(head: &[u8], text: &[u8]) -> Vec<u8>
+{
+    let mut out = Vec::zeroed(head.len() + text.len() + 5 * (text.len() / 65535 + 1) + 8);
+    let (front, body) = out.split_at_mut(head.len());
+    front.copy_from_slice(head);
+    let len = deflate(text, 1, Kernels::None, body);
+    out.truncate(head.len() + len);
     out
 }
 

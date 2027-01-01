@@ -963,3 +963,27 @@ fn parts() {
     });
     println!("parts: seeds {seed:#x} to +3, {count} texts, zlib and raw deflate");
 }
+
+/// Whole buffers at each level, read back by flate2 and by ours.
+#[test]
+fn whole_buffers() {
+    use ours::whole::{gunzip, gzip, zlib};
+    let (seed, count) = (0xC0DEC_0B01, 60_000);
+    in_parallel(seed, count, |rng| {
+        let mut plain = deflate_gen::plain(rng);
+        if rng.one_in(30) {
+            plain = plain.repeat(1 + 200_000 / (plain.len() + 1));
+        }
+        // Level 1 has an encoder of its own.
+        let level = ours::Compression::new(if rng.one_in(2) { 1 } else { rng.below(11) as u32 });
+        let (gz, z) = (gzip(&plain, level), zlib(&plain, level));
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        real::bufread::MultiGzDecoder::new(&gz[..]).read_to_end(&mut a).unwrap();
+        let mut decoder = real::bufread::ZlibDecoder::new(&z[..]);
+        decoder.read_to_end(&mut b).unwrap();
+        assert!(a == plain && b == plain && decoder.into_inner().is_empty());
+        assert!(gunzip(&gz).unwrap() == plain);
+        1
+    });
+    println!("whole buffers: seeds {seed:#x} to +3, {count} texts, gzip and zlib");
+}

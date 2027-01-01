@@ -4,18 +4,23 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 mod Calls
 mod Parts
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Prim.Native.Nat use ℕ, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
 from Rattle.flate2_gunzip.specs use gunzip, prepend
 from Rattle.flate2_whole.crate.needs use
-    compress-returns-goal, decompress-parts-init-goal, decompress-parts-preserved-goal, decompress-prove-goal,
+    at_once-returns-in-Gzip-goal, at_once-returns-in-Zlib-goal, compress-returns-goal, decompress-parts-init-goal, decompress-parts-preserved-goal, decompress-prove-goal,
     decompress-returns-in-NeedInput-goal, decompress-returns-in_default-goal,
-    decompress-returns-then-not-is_complete-goal
+    decompress-returns-then-not-is_complete-goal, framed-returns-goal
 from Rattle.flate2_whole.crate.proofs.Calls use decodes, little
-from Rattle.flate2_whole.crate.proofs.Parts use goes_on, nothing, over, prepend_none, whole
-from Rattle.flate2_zencode.specs use Ask, Decodes, Feeds, begin
+from Rattle.flate2_whole.crate.proofs.Parts use goes_on, nothing, over, prepend_none, spelled, take_both, whole
+use Rattle.flate2_adler32.specs as adler
+from Rattle.flate2_crc32.specs use ones, run
+from Rattle.flate2_zencode.specs use Ask, Decodes, Feeds, added, begin, fresh, header, trailer
+use Rattle.flate2_zencode.specs.Formats as formats
+from Rattle.flate2_zencode.types use Format
+from Rattle.format.specs.Bytes use big_endian, little_endian
 from RattleGenerated.Prelude use Some
 from native.List use drop, length, length-append, length-drop, length-take, take, take-append_of_le
-from std.List use List, ◌++◌
+from std.List use List, append_assoc, ◌++◌
 from std.Logic use inl, inr
 from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
 pub from Rattle.lemmas.specs.Ops use ops as default_tactic
@@ -96,3 +101,58 @@ decompress-returns-in_default known =
         | inl h ↦ (rw h.is at stops) _
         | inr h ↦ (rw h.is at stops) _
       ]))
+
+-- ---- level 1
+
+pub framed-returns {𝓁} : framed-returns-goal {𝓁}
+framed-returns known =
+    let head = known.args.head.now in
+    let body = known.borrow-deflate.new in
+    let len = known.deflate-len.result in
+    let all : known.borrow-deref_mut.new ≡ head ++ body = grind_qf in
+    record {
+      inner = take len body;
+      is =
+        known.truncate.ensures.keeps
+        ∙ ap₂ take (ap (λ n. n + len) known.len-5.ensures.value) all
+        ∙ take_both len head body;
+      whole = known.deflate-len.ensures.value.0;
+    }
+
+pub at_once-returns-in-Gzip {𝓁} : at_once-returns-in-Gzip-goal {𝓁}
+at_once-returns-in-Gzip known =
+    let text = known.args.text.now in
+    let framed = known.framed-out.ensures.value in
+    let head = header Format.Gzip in
+    let sum : known.value.result ≡ bit_xor (run ones text) ones =
+      known.value.ensures.value
+      ∙ ap (λ r. bit_xor r ones) (known.update.ensures.value ∙ ap (λ r. run r text) known.new-crc.ensures.value) in
+    let one : known.to_le_bytes.result ≡ little_endian 4 (bit_xor (run ones text) ones) =
+      known.to_le_bytes.ensures.value ∙ ap (little_endian 4) sum in
+    let two : known.to_le_bytes-in-Gzip.result ≡ little_endian 4 ((0 + length text) % 2 ^ 32) =
+      known.to_le_bytes-in-Gzip.ensures.value
+      ∙ ap (little_endian 4) (omega known.len.ensures.value) in
+    let is : known.borrow-extend_from_bytes-in-Gzip.new ≡ head ++ (framed.inner ++ trailer (added (fresh Format.Gzip) text)) =
+      known.extend_from_bytes-in-Gzip.ensures.value
+      ∙ ap₂ ◌++◌ (known.extend_from_bytes.ensures.value ∙ ap₂ ◌++◌ framed.is one) two
+      ∙ append_assoc (head ++ framed.inner) _ _
+      ∙ append_assoc head framed.inner _ in
+    subst (λ f. Decodes f text known.borrow-extend_from_bytes-in-Gzip.new) (sym known.in-Gzip.is)
+      (subst (Decodes Format.Gzip text) (sym is)
+        (formats.decodes Format.Gzip head text framed.inner (formats.is_head Format.Gzip) framed.whole))
+
+pub at_once-returns-in-Zlib {𝓁} : at_once-returns-in-Zlib-goal {𝓁}
+at_once-returns-in-Zlib known =
+    let text = known.args.text.now in
+    let framed = known.framed-out-in-Zlib.ensures.value in
+    let head = header Format.Zlib in
+    let sum : known.value-in-Zlib.result ≡ adler.value (adler.run adler.start text) =
+      known.value-in-Zlib.ensures.value
+      ∙ ap adler.value (known.update-in-Zlib.ensures.value ∙ ap (λ r. adler.run r text) known.new-sums.ensures.value) in
+    let one : known.to_be_bytes.result ≡ big_endian 4 (adler.value (adler.run adler.start text)) =
+      known.to_be_bytes.ensures.value ∙ spelled known.value-in-Zlib.result ∙ ap (big_endian 4) sum in
+    let is : known.borrow-extend_from_bytes-in-Zlib.new ≡ head ++ (framed.inner ++ trailer (added (fresh Format.Zlib) text)) =
+      known.extend_from_bytes-in-Zlib.ensures.value ∙ ap₂ ◌++◌ framed.is one ∙ append_assoc head framed.inner _ in
+    subst (λ f. Decodes f text known.borrow-extend_from_bytes-in-Zlib.new) (sym known.in-Zlib.is)
+      (subst (Decodes Format.Zlib text) (sym is)
+        (formats.decodes Format.Zlib head text framed.inner (formats.is_head Format.Zlib) framed.whole))

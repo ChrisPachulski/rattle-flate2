@@ -5,6 +5,9 @@
 #![targets("x86_64-linux")]
 #![total]
 
+use deflate::{Kernels, deflate};
+use flate2_adler32::Adler32;
+use flate2_crc32::Crc32;
 use flate2_gunzip::{Gunzip, Status as GzipStatus};
 use flate2_zencode::{Ask, Encoder, Format};
 
@@ -15,10 +18,49 @@ ghost { from Rattle.flate2_zencode.specs use Decodes };
 pub fn compress(format: Format, text: &[u8], level: u8) -> Vec<u8>
     ensures { Decodes format text.now result }
 {
+    if level == 1 {
+        return at_once(format, text);
+    }
     let mut out = Vec::zeroed(text.len() + 6 * (text.len() / 1024) + 31);
     let mut encoder = Encoder::new(format, level);
     let part = encoder.feed(text, &mut out, Ask::End);
     out.truncate(part.wrote);
+    out
+}
+
+/// Level 1 by the compressor of Rattle's `examples/zlib`, which needs the whole text and is faster for it.
+fn at_once(format: Format, text: &[u8]) -> Vec<u8>
+    ensures { Decodes format text.now result }
+{
+    match format {
+        Format::Gzip => {
+            let mut crc = Crc32::new();
+            crc.update(text);
+            let mut out = framed(&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255], text);
+            out.extend_from_bytes(&crc.value().to_le_bytes());
+            out.extend_from_bytes(&((text.len() % 0x1_0000_0000) as u32).to_le_bytes());
+            return out;
+        }
+        Format::Zlib => {
+            let mut sums = Adler32::new();
+            sums.update(text);
+            let mut out = framed(&[0x78, 0x9c], text);
+            out.extend_from_bytes(&sums.value().to_be_bytes());
+            return out;
+        }
+    }
+}
+
+/// A header and a deflate stream for `text`, with room for a trailer.
+fn framed(head: &[u8], text: &[u8]) -> Vec<u8>
+    requires { length head.now ≤ 10 }
+    ensures { specs.Frames head.now text.now result }
+{
+    let mut out = Vec::zeroed(head.len() + text.len() + 5 * (text.len() / 65535 + 1) + 8);
+    let (front, body) = out.split_at_mut(head.len());
+    front.copy_from_slice(head);
+    let len = deflate(text, 1, Kernels::None, body);
+    out.truncate(head.len() + len);
     out
 }
 

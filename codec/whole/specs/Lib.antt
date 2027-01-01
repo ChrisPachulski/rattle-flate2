@@ -1,1 +1,12 @@
--- The contracts use only the references of `flate2_gunzip` and `flate2_zencode`.
+-- What `framed` gives. The other contracts use only the references of `flate2_gunzip` and `flate2_zencode`.
+
+from Prim.Native.Nat use ℕ
+from Rattle.common.specs.Claims use Deflates
+from std.List use List, ◌++◌
+from std.Path use ◌≡◌
+
+-- `out` is the header and then a stream of `text`.
+pub record Frames (head text out : List ℕ) : Type 0 where
+  pub inner : List ℕ
+  pub is : out ≡ head ++ inner
+  pub whole : Deflates text inner

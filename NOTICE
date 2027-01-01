@@ -1,8 +1,9 @@
 rattle_flate2 is MIT, see LICENSE, but for the code in these folders, which comes from other projects:
 
     codec/                the proved codec, from zstream-rt, but for codec/whole
-    src/twin/             the same code without its contracts, written by twin/make.py, but for mod.rs and shim.rs
-    twin/from_rattle/     two crates of Rattle's examples/zlib, of which src/twin has copies too
+    src/twin/             the same code without its contracts, written by twin/make.py, but for mod.rs, shim.rs and
+                          bytes.rs, which has parts of Rattle's examples/zlib/bytes
+    twin/from_rattle/     parts of Rattle's examples/zlib, of which src/twin has copies too
 
 
 zstream-rt, https://github.com/dkturingfz/zstream-rt, commit 4f65d5d5725709027b57414b77a50a6018f5f582
@@ -11,6 +12,7 @@ zinflate of codec/ are its folders of the same names. Each file says that it was
 
 - All crates are renamed, from NAME to flate2_NAME.
 - crc32 has from_value. zencode has entitle, which writes any gzip header, with its proof.
+- zencode and zdeflate have drive. zinflate says why a stream is malformed.
 - zdeflate stores at level 0, and a text that starts with the byte 0xF7 is no longer compressed badly.
 
 codec/whole/proofs/Calls.antt follows its examples/zcat/encoding/proofs/Calls.antt.
@@ -18,7 +20,7 @@ codec/whole/proofs/Calls.antt follows its examples/zcat/encoding/proofs/Calls.an
 
 Rattle, https://github.com/anthropics/rattle, commit 3237c1496bb7566637d2bacf51c67d8c984d4e56
 Apache License 2.0, in licenses/rattle-Apache-2.0. zstream-rt's blocks, symbols and zdeflate began as crates of its
-examples/zlib, and twin/from_rattle has the sources of its bytes and common, unchanged. Its NOTICE says:
+examples/zlib, and twin/from_rattle has sources of its common, deflate and blocks, unchanged, the last as wide_blocks. Its NOTICE says:
 
     Rattle
     Copyright 2026 Anthropic PBC

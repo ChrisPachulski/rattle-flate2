@@ -1,15 +1,16 @@
 -- What two calls of a `Gunzip` say together, and what its last one says.
 
-from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌≤◌
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌/◌, ◌≤◌
 from Rattle.flate2_gunzip.specs use gunzip, prepend
 from Rattle.flate2_gunzip.specs.Rest use Answer
 from Rattle.flate2_gunzip.specs.Whole use prepend_same
+from Rattle.format.specs.Bytes use big_endian
 from native.List use drop, drop-drop, drop_of_length-le, length, length-take, take
 from std.List use List, [], append-nil, ◌++◌, ◌∷◌
 from std.Option use none, some
 from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
 
-take_both : (n : ℕ) (xs ys : List ℕ) → take (length xs + n) (xs ++ ys) ≡ xs ++ take n ys
+pub take_both : (n : ℕ) (xs ys : List ℕ) → take (length xs + n) (xs ++ ys) ≡ xs ++ take n ys
 take_both n [] ys = ap (λ m. take m ys) {x = 0 + n} {y = n} omega
 take_both n (x ∷ xs) ys =
     ap (λ m. take m (x ∷ xs ++ ys)) {x = suc (length xs) + n} {y = suc (length xs + n)} omega
@@ -51,3 +52,16 @@ mod _ (file : List ℕ) (rest : List ℕ → Answer) (read : ℕ) (front : List 
   whole all is =
       so_far ∙ ap (λ l. prepend front (rest l)) (drop_of_length-le file all) ∙ ap (prepend front) is
       ∙ ap some (append-nil front)
+
+-- the bytes of a number, as `to_be_bytes` has them and as the reference does
+pub spelled : (v : ℕ) → (v / 16777216 % 256 ∷ v / 65536 % 256 ∷ v / 256 % 256 ∷ v / 1 % 256 ∷ []) ≡ big_endian 4 v
+spelled v = λ i. a i ∷ b i ∷ c i ∷ d i ∷ []
+  where
+    a : v / 16777216 % 256 ≡ v / 256 / 256 / 256 % 256
+    a = omega
+    b : v / 65536 % 256 ≡ v / 256 / 256 % 256
+    b = omega
+    c : v / 256 % 256 ≡ v / 256 % 256
+    c = refl
+    d : v / 1 % 256 ≡ v % 256
+    d = omega

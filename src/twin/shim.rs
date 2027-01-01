@@ -32,7 +32,7 @@ impl<T: Zeroable> Zeroed<T> for Vec<T> {
 
 /// The array that starts at a place.
 #[inline(always)]
-pub fn chunk_at_mut<const N: usize>(s: &mut [u8], at: usize) -> &mut [u8; N] {
+pub fn chunk_at_mut<T, const N: usize>(s: &mut [T], at: usize) -> &mut [T; N] {
     match s[at..].first_chunk_mut() {
         Some(chunk) => chunk,
         None => panic!("no room for a chunk"),
@@ -42,11 +42,6 @@ pub fn chunk_at_mut<const N: usize>(s: &mut [u8], at: usize) -> &mut [u8; N] {
 /// Bytes that are worked on together.
 #[derive(Clone, Copy)]
 pub struct Simd<T, const N: usize>([T; N]);
-
-#[allow(non_camel_case_types)]
-pub type u8x16 = Simd<u8, 16>;
-#[allow(non_camel_case_types)]
-pub type u8x32 = Simd<u8, 32>;
 
 impl<const N: usize> Simd<u8, N> {
     #[inline(always)]
@@ -73,34 +68,5 @@ impl<const N: usize> BitXor for Simd<u8, N> {
             *a ^= b;
         }
         Simd(out)
-    }
-}
-
-/// Which lanes are equal.
-pub struct Mask(u64);
-
-impl Mask {
-    #[inline(always)]
-    pub fn to_bitmask(self) -> u64 {
-        self.0
-    }
-}
-
-pub trait SimdPartialEq {
-    fn simd_eq(self, other: Self) -> Mask;
-}
-
-impl SimdPartialEq for Simd<u8, 32> {
-    #[inline(always)]
-    fn simd_eq(self, other: Simd<u8, 32>) -> Mask {
-        let mut mask = 0;
-        for (i, (a, b)) in self.0.chunks_exact(8).zip(other.0.chunks_exact(8)).enumerate() {
-            let mut lanes = 0u64;
-            for k in 0..8 {
-                lanes |= ((a[k] == b[k]) as u64) << k;
-            }
-            mask |= lanes << (8 * i);
-        }
-        Mask(mask)
     }
 }

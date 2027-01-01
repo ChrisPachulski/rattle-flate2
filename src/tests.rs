@@ -352,9 +352,9 @@ fn an_end_after_half_a_flush() {
 fn whole_buffers() {
     use crate::whole::{gunzip, gzip, zlib};
     let text = "a whole text at once ".repeat(70_000);
-    for part in [0, 1, 50, 100_000, text.len()] {
+    for (part, level) in [0, 1, 50, 20_000, 100_000, text.len()].into_iter().flat_map(|part| [0, 1, 6].map(|level| (part, level))) {
         let part = &text.as_bytes()[..part];
-        let gz = gzip(part, Compression::default());
+        let gz = gzip(part, Compression::new(level));
         assert_eq!(gunzip(&gz).unwrap(), part);
         assert_eq!(read(&gz).unwrap(), part);
         assert_eq!(gunzip(&[&gz[..], &gz[..]].concat()).unwrap(), [part, part].concat());

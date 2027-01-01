@@ -60,16 +60,17 @@ flowchart TD
     codec -->|"twin/make.py takes the contracts off"| twin["src/twin: the same code in Rust, for cargo"]
 ```
 
-Rattle builds `codec/`, and cargo builds `src/twin`, which `twin/make.py` writes from it.
+Rattle builds `codec/`, and cargo builds `src/twin`, which `twin/make.py` writes from it. At level 1, `whole` uses
+`deflate` of Rattle's `examples/zlib`, which needs all of the text at once; `twin/from_rattle` has its source for the twin.
 
 ## What was tested
 
 - 17 unit tests, which pass under rustc (`cargo test`) and under Rattle (`bazel test //:rattle_flate2_test`).
-- 26 tests in `oracle/` against flate2 1.2.0 with zlib-rs 0.6.10, all passing: `cd oracle && cargo test --release`.
+- 27 tests in `oracle/` against flate2 1.2.0 with zlib-rs 0.6.10, all passing: `cd oracle && cargo test --release`.
   For each of the three formats: 200,000 streams that flate2 wrote, 400,000 damaged ones, 600,000 with odd codes, 100,000
   through readers and writers that stop and fail, and 200,000 inputs compressed here and read back by flate2. Also 200,000
-  files of many members, 40,000 headers from `GzBuilder`, 20,000 inputs at each level, and 40,000 streams that stop and go
-  on by `into_parts`.
+  files of many members, 40,000 headers from `GzBuilder`, 20,000 inputs at each level, 40,000 streams that stop and go
+  on by `into_parts`, and 60,000 whole buffers.
 - All of these compare the output, what was read, the error, and what later calls say after a fault. For the 3,000,000 damaged and odd streams, 1,014 comparisons
   ended with the other of two errors, or a call apart: see Limits.
 - `bench/` prints the same 14 checksums when rustc and when Rattle compiled it. 11 of them are over what each level writes
@@ -97,31 +98,31 @@ Three parts, from most to least proved, with Rattle at commit `3237c149`:
 2. **`src/` is `.rs`.** For it the proof means memory safety and nothing more. So these are tested and not proved: the zlib
    header and trailer on the way in, the gzip header's parser and the trailer's check in the readers and writers, the loops
    around the codec, `Compress`, `Decompress` and `Crc`.
-3. **Builds by cargo are not covered.** `src/twin` comes from a text transformation that is tested, not proved.
+3. **Builds by cargo are not covered.** `src/twin` comes from a text transformation that is tested, not proved, and its
+   loads and stores, in `bytes.rs`, are written by hand in safe Rust.
 
 ## Speed
 
-Milliseconds / megabytes written for the Silesia corpus (211.9 MB), medians of 5 runs on one quiet machine.
-Measured with flate2 1.1.11, zlib-rs 0.6.10, miniz_oxide 0.9.1 and libz-ng-sys 1.1.33, before the oracle moved to flate2 1.2.0:
+Milliseconds / megabytes written for the Silesia corpus (211.9 MB), medians of 5 runs on one quiet machine:
 
-| library | level 1 | level 6 | level 9 | decompress |
-|---|---|---|---|---|
-| **rattle_flate2**, Rattle | 931 / 79.25 | 1792 / 67.21 | 3532 / 65.24 | 222 |
-| **rattle_flate2**, cargo | 1377 / 79.25 | 3338 / 67.21 | 5714 / 65.24 | 296 |
-| flate2 1.1.11, zlib-rs | 1263 / 94.13 | 3482 / 68.90 | 7002 / 67.58 | 515 |
-| flate2 1.1.11, miniz_oxide (its default) | 1448 / 87.60 | 8855 / 68.10 | 13663 / 67.80 | 523 |
-| flate2 1.1.11, zlib-ng (C) | 1387 / 94.13 | 3207 / 68.90 | 7567 / 67.58 | 410 |
-| zstream-rt `4f65d5d5` | 957 / 79.25 | 1689 / 67.21 | 3617 / 65.24 | 255 |
-| rattle-gz `4b127cf4` | 609 / 77.64 | 2176 / 66.79 | 3534 / 65.13 | 260 |
-| johnpyp/rattle-libs `e5e4f1ad` | 2850 / 87.30 | 5632 / 68.81 | 7715 / 67.93 | 1428 |
-| rattle-gzip `0a5e41f9` | no compressor | no compressor | no compressor | 1547 |
+| | level 1 | level 6 | level 9 |
+|---|---|---|---|
+| GzEncoder, Rattle | 809 / 79.25 | 1752 / 67.21 | 4579 / 65.24 |
+| `whole::gzip`, Rattle | 474 / 77.64 | the same as above | the same as above |
+| GzEncoder, cargo | 941 / 79.25 | 2199 / 67.21 | 4655 / 65.24 |
+| `whole::gzip`, cargo | 618 / 77.64 | the same as above | the same as above |
+| flate2 1.2.0, zlib-rs 0.6.10 | 1026 / 94.13 | 3575 / 68.90 | 8943 / 67.58 |
+| flate2 1.2.0, miniz_oxide 0.9.1 (its default) | 1285 / 87.60 | 8682 / 68.10 | 14919 / 67.80 |
+| flate2 1.2.0, libz-ng-sys 1.1.33 (C) | 975 / 94.13 | 3909 / 68.90 | 9451 / 67.58 |
+| rattle-gz `4b127cf4` | 557 / 77.64 | 1756 / 66.79 | 4479 / 65.13 |
 
-It loses to rattle-gz at level 1, in time and size, and by 0.2% to 0.6% in size at 6 and 9. With cargo it loses to flate2 with
-zlib-rs at level 1, and on small texts. `bench/RESULTS.md` has the rest, with commands and all numbers.
+Differences under 15% are within the noise. rattle-gz writes 0.6% and 0.2% less at levels 6 and 9. With cargo, small texts at level 1 take longer than with flate2's zlib-rs and
+zlib-ng. `bench/RESULTS.md` has the rest, with decompression, other libraries, commands and all numbers. With cargo,
+`RUSTFLAGS="-C target-cpu=x86-64-v3"` is faster still, on processors since about 2013.
 
 ## Limits
 
-- Levels 2 to 6 write the same bytes. Levels above 9 are 10, which is slower than 9 and writes less.
+- Level 1 of `whole` writes other bytes than level 1 of the readers and writers. Levels 2 to 6 write the same bytes. Levels above 9 are 10, which is slower than 9 and writes less.
 - Compressed bytes differ from flate2's.
 - `FlushCompress::Full` flushes, but keeps the history, so nobody can start to decompress there.
 - No preset dictionaries, no choice of window size, and no `GzDecoder::reset`.

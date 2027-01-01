@@ -80,12 +80,15 @@ impl Links {
     {
         let mut i = 0;
         let (mask, shift) = (self.mask, self.shift);
+        let data = &data[from..][..count + 7];
         let (heads, earlier) = (
             self.heads.as_mut_slice(),
             self.earlier.split_at_mut(from & self.mask).1,
         );
+        let earlier = &mut earlier[..count];
+        assert!(mask < heads.len());
         'places: while i < count {
-            let slot = (load64(data, from + i).wrapping_mul(factor) >> shift) as usize & mask;
+            let slot = (load64(data, i).wrapping_mul(factor) >> shift) as usize & mask;
             earlier[i] = heads[slot];
             heads[slot] = (from + i & 0xffff) as u16;
             i += 1;

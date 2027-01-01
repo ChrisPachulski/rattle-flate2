@@ -148,6 +148,7 @@ fn streams(text: &[u8]) {
                     raw.write_all(piece).unwrap();
                 }
                 let (zlib, raw) = (zlib.finish().unwrap(), raw.finish().unwrap());
+                checksum.add_bytes(&rattle_flate2::whole::gzip(part, Compression::new(level)));
                 checksum.add_bytes(&zlib);
                 checksum.add_bytes(&raw);
                 let mut back = ZlibDecoder::new(Vec::new());

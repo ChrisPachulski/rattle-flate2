@@ -37,11 +37,15 @@ pub(crate) const HIGH: u64 = 0xffff_ffff_0000_0000;
 fn lay_out(from: usize, len: usize, links: &[u16], leads: &mut [u32])
 {
     let (start, mut i) = (from & 0xffff, 0);
+    assert!(len <= PART);
+    let links = &links[..len];
+    let (leads, tags) = leads.split_at_mut(PART);
+    let (leads, tags) = (&mut leads[..len], &mut tags[..len]);
     'places: while i < len {
         let back = (start + i + 0xffff - links[i] as usize) & 0xffff;
         let back = if back < REACH { back } else { 0 };
         leads[i] = (HERE - 9 + i - back) as u32;
-        leads[PART + i] = tag(back as u32);
+        tags[i] = tag(back as u32);
         i += 1;
     }
 }
@@ -153,6 +157,12 @@ fn plan(
 )
 {
     let limit = if long < 8 { 1u64 << (8 * long) } else { 0 };
+    assert!(len <= PART);
+    let (Some(window), Some(leads), Some(table)) =
+        (window.first_chunk::<WINDOW>(), leads.first_chunk::<{ 4 * PART }>(), table.first_chunk_mut::<TABLE>())
+    else {
+        panic!("a short table");
+    };
     table
         .split_at_mut(COSTS + len)
         .1
