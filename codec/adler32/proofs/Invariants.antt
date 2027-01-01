@@ -1,0 +1,22 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.flate2_adler32.crate.given use impl-Adler32-update-given, rows-given
+from Rattle.flate2_adler32.specs use Small, run
+from Rattle.flate2_adler32.specs.Rows use Taken
+from RattleGenerated.Prelude use length, ◌-◌, ◌≡◌
+
+abbrev pub impl-Adler32-update {𝓁} : impl-Adler32-update-given {𝓁, _}
+impl-Adler32-update = record {
+  parts = λ now. Small (now.low, now.high) × (run (now.low, now.high) now.rest.now ≡ run now.args.self.old now.bytes.now);
+  parts-measure = λ now. length now.rest;
+  bytes = λ now.
+    Small (now.low, now.high) × (run (now.low, now.high) now.bytes-iterator ≡ run now.args.self.old now.bytes.now);
+}
+
+abbrev pub rows {𝓁} : rows-given {𝓁, _}
+rows = record {
+  columns = λ now. Taken now.width now.bytes.now now.all now.above now.left now.i;
+  columns-measure = λ now. now.width - now.i;
+}

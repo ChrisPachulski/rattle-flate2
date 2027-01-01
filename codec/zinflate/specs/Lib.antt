@@ -1,0 +1,41 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+pub mod After
+pub mod Arriving
+pub mod Arms
+pub mod Buffer
+pub mod Burst
+pub mod Direct
+pub mod Feeding
+pub mod Flush
+pub mod Lengths
+pub mod Loading
+pub mod Making
+pub mod Moves
+pub mod Next
+pub mod Parts
+pub mod Resume
+pub mod Shift
+pub mod Spent
+pub mod State
+pub mod Stored
+pub mod Stepping
+pub mod Waits
+pub mod Windows
+pub from Arriving use arrives, follows
+pub from Burst use Bursts, IsHere
+pub from Flush use Arrives, Flushed, Follows
+pub from Loading use Near
+pub from Moves use prepend
+pub from Next use after_block, codes_do
+pub from Rattle.common.specs.Codes use Canonical, Measured, lengths_of
+pub from Rattle.format.specs.Deflate use length_code
+pub from Rattle.lemmas.specs.Chained.Huffman use codeless, lone, used, whole
+pub from Rattle.lemmas.specs.Look use At
+pub from Rattle.lemmas.specs.HeaderLaws use AllLe
+pub from Rattle.flate2_symbols.specs.Entries use Kept, Ready
+pub from native.List use get_or
+pub from Stored use Opens, Passes
+pub from State use
+    Directs, Drains, Fine, IsClean, Leaves, Local, Runs_to, SameButCodes, Sends, Slides, Steps, Stops, Suits,
+        TakesNumber, TakesSymbol, Waiting, rank,
+    distances_of, future, join, literals_of, place_of

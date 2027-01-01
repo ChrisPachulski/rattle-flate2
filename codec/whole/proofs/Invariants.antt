@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌≤◌
+from Rattle.flate2_gunzip.specs use gunzip, prepend
+from Rattle.flate2_whole.crate.given use decompress-given
+from native.List use drop, length, take
+from std.Path use ◌≡◌
+
+-- The reference gives what was written so far, and then what the decoder makes of the rest.
+abbrev pub decompress {𝓁} : decompress-given {𝓁, _}
+decompress = record {
+  parts = λ now.
+      (now.read ≤ length now.file.now)
+      × (now.wrote ≤ length now.out)
+      × (gunzip now.file.now ≡ prepend (take now.wrote now.out) (now.decoder (drop now.read now.file.now)));
+}

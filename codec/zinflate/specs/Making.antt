@@ -1,0 +1,10 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+-- A complete code is not too full.
+
+from Prim.Native.Nat use ℕ, ◌^◌, ◌≤◌
+from Rattle.lemmas.specs.Base use List, true, ◌≡◌
+from Rattle.lemmas.specs.Chained.Huffman use used, whole
+
+pub whole_room : (ls : List ℕ) → whole ls ≡ true → used ls 15 ≤ 2 ^ 15
+unfolding whole
+whole_room ls h = grind

@@ -1,0 +1,54 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+from RattleGenerated.Prelude use ThisTarget
+mod Rows {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.flate2_adler32.crate.needs {𝓁} use
+    impl-Adler32-update-parts-preserved-goal, rows-columns-preserved-goal, rows-overflow_add-second-goal,
+    rows-overflow_mul-second-goal, rows-returns-goal
+from Rattle.flate2_adler32.specs use Small, run, run-append, run_small
+from Rattle.flate2_adler32.specs.Rows use column_is, second_less, taken_all, taken_more
+from Prim.Native.Nat use ℕ, ◌*◌, ◌/◌
+from native.List use drop, take, take-append-drop
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub rows-columns-preserved : rows-columns-preserved-goal
+rows-columns-preserved known =
+    let column = column_is known.width.result known.columns.i known.element-bytes.value known.element-bytes-2.value
+      known.element-bytes-3.value known.element-bytes-4.value known.element-bytes-5.value known.element-bytes-6.value
+      known.element-bytes-7.value known.element-bytes-8.value known.args.bytes.now
+      (known.element-bytes.is, known.element-bytes-2.is, known.element-bytes-3.is, known.element-bytes-4.is,
+        known.element-bytes-5.is, known.element-bytes-6.is, known.element-bytes-7.is, known.element-bytes-8.is) in
+    rw (known.all.is, known.above.is, known.left.is, known.i.is) (
+      taken_more known.width.result known.columns.all known.columns.above known.columns.left known.columns.i
+          known.s7.result
+        _ known.args.bytes.now omega omega known.columns-test.is known.columns.invariant
+            (omega column.0, omega column.1)
+        omega)
+
+pub rows-overflow_mul-second : rows-overflow_mul-second-goal
+rows-overflow_mul-second known = omega (second_less _ _ _ _ _ _ known.columns.invariant omega)
+
+pub rows-overflow_add-second : rows-overflow_add-second-goal
+rows-overflow_add-second known = omega (second_less _ _ _ _ _ _ known.columns.invariant omega)
+
+pub rows-returns : rows-returns-goal
+rows-returns known =
+    rw (known.low_sum.is, known.high_sum.is, known.second.is, known.len-2.ensures.value) (
+      taken_all known.width.result known.args.low known.args.high known.columns.all known.columns.above
+          known.columns.left
+        known.columns.i known.args.bytes.now omega known.requires.small.0 known.requires.small.1 known.columns.invariant
+        known.columns-test.is)
+
+pub impl-Adler32-update-parts-preserved : impl-Adler32-update-parts-preserved-goal
+impl-Adler32-update-parts-preserved known =
+    let was = known.parts.invariant in
+    let sums : ℕ × ℕ = (known.parts.low, known.parts.high) in
+    let rest = known.parts.rest.now in
+    let n = known.min.result / 8 * 8 in
+    let is : known.rows-low.result ≡ run sums (take n rest) =
+      known.rows-low.ensures.value ∙ ap (run sums) known.split_at-part.ensures.front in
+    (subst Small (sym is) (run_small sums (take n rest) was.0),
+      (λ i. run (is i) (known.split_at-part.ensures.rest i))
+      ∙ sym (run-append sums (take n rest) (drop n rest))
+      ∙ ap (run sums) (take-append-drop n rest)
+      ∙ was.1)

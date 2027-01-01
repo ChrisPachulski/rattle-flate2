@@ -2,8 +2,14 @@
 name = "rattle_flate2"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "MIT AND Apache-2.0"
 description = "gzip, zlib and raw deflate in Rattle and Rust, with the API of flate2"
 publish = false
+
+[features]
+
+[lints.rust]
+# Only Rattle's build sets this one, in BUILD.bazel.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("rattle"))'] }
 
 [dependencies]

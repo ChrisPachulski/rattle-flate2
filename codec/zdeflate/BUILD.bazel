@@ -1,0 +1,15 @@
+# From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "flate2_zdeflate",
+    deps = [
+        "//codec/blocks:flate2_blocks",
+        "//codec/zinflate:flate2_zinflate",
+        "@rattle//examples/zlib/bytes",
+        "@rattle//examples/zlib/common",
+        "@rattle//examples/zlib/format",
+        "@rattle//examples/zlib/lemmas",
+        "@rattle//library/std",
+    ],
+)

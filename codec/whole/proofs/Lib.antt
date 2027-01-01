@@ -1,0 +1,98 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+mod Calls
+mod Parts
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.flate2_gunzip.specs use gunzip, prepend
+from Rattle.flate2_whole.crate.needs use
+    compress-returns-goal, decompress-parts-init-goal, decompress-parts-preserved-goal, decompress-prove-goal,
+    decompress-returns-in-NeedInput-goal, decompress-returns-in_default-goal,
+    decompress-returns-then-not-is_complete-goal
+from Rattle.flate2_whole.crate.proofs.Calls use decodes, little
+from Rattle.flate2_whole.crate.proofs.Parts use goes_on, nothing, over, prepend_none, whole
+from Rattle.flate2_zencode.specs use Ask, Decodes, Feeds, begin
+from RattleGenerated.Prelude use Some
+from native.List use drop, length, length-append, length-drop, length-take, take, take-append_of_le
+from std.List use List, ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, subst, sym, ◌∙◌, ◌≡◌
+pub from Rattle.lemmas.specs.Ops use ops as default_tactic
+
+pub compress-returns {𝓁} : compress-returns-goal {𝓁}
+compress-returns known =
+    let format = known.args.format in
+    let text = known.args.text.now in
+    let out = known.deref_mut.result.new in
+    let new = known.borrow-feed.new in
+    let part = known.feed-part.result in
+    let feeds : Feeds (begin format) new text out Ask.End part =
+      subst (λ old. Feeds old new text out Ask.End part) known.new-encoder.ensures.value
+        known.feed-part.ensures.value in
+    let same : known.borrow-deref_mut.new ≡ out = grind_qf in
+    let long : length out ≡ (known.len.result + (6 * (known.len-2.result / 1024))) + 31 = grind in
+    subst (Decodes format text)
+      (sym (known.truncate.ensures.keeps ∙ ap (take part.wrote) same))
+      (decodes format new text out part feeds
+        (omega (long, known.len.ensures.value, known.len-2.ensures.value, little format)))
+
+pub decompress-parts-init {𝓁} : decompress-parts-init-goal {𝓁}
+decompress-parts-init known =
+    (omega, omega,
+      sym (known.new-decoder.ensures.value known.args.file.now) ∙ sym (prepend_none (known.new-decoder.result known.args.file.now)))
+
+pub decompress-prove {𝓁} : decompress-prove-goal {𝓁}
+decompress-prove known =
+    let file = known.args.file.now in
+    let out = known.parts.out in
+    let (inside, room, so_far) = known.parts.invariant in
+    let tail : known.split_at.result.1.now ≡ drop known.parts.read file = known.split_at.ensures.rest in
+    let now : known.borrow-deref_mut.new ≡ take known.parts.wrote out ++ known.borrow-feed.new = grind_qf in
+    let long : length known.borrow-feed.new ≡ length out - known.parts.wrote = grind (length-drop known.parts.wrote out) in
+    let long_now : length known.borrow-deref_mut.new ≡ length out =
+      ap length now ∙ omega (length-append (take known.parts.wrote out) known.borrow-feed.new, long, room,
+        length-take known.parts.wrote out) in
+    let fed = subst (λ l. (rest : List ℕ) → known.parts.decoder (l ++ rest)
+          ≡ prepend (take known.feed-part.result.wrote known.borrow-feed.new)
+              (known.borrow-feed-2.new (drop known.feed-part.result.read l ++ rest)))
+        tail known.feed-part.ensures.same in
+    (omega (known.read.is, known.feed-part.ensures.read, ap length tail, length-drop known.parts.read file, inside),
+      omega (known.wrote.is, known.feed-part.ensures.wrote, long, long_now, room),
+      goes_on file known.parts.decoder known.borrow-feed-2.new out known.borrow-feed.new known.borrow-deref_mut.new
+          known.parts.read known.parts.wrote known.feed-part.result.read known.feed-part.result.wrote so_far fed now room
+        ∙ ap₂ (λ w r. prepend (take w known.borrow-deref_mut.new) (known.borrow-feed-2.new (drop r file)))
+            (sym known.wrote.is) (sym known.read.is))
+
+pub decompress-parts-preserved {𝓁} : decompress-parts-preserved-goal {𝓁}
+decompress-parts-preserved known =
+    let (inside, room, so_far) = known.prove in
+    let more = known.extend_zeroed.ensures.value in
+    (inside, omega (ap length more, length-append known.borrow-deref_mut.new _, room),
+      so_far
+      ∙ ap (λ l. prepend l (known.borrow-feed-2.new (drop known.read.result known.args.file.now)))
+          (sym (ap (take known.wrote.result) more ∙ take-append_of_le known.wrote.result known.borrow-deref_mut.new _ room)))
+
+pub decompress-returns-then-not-is_complete {𝓁} : decompress-returns-then-not-is_complete-goal {𝓁}
+decompress-returns-then-not-is_complete known =
+    let all = rw known.in-NeedInput.is at known.feed-part.ensures.status in
+    sym (over known.args.file.now known.borrow-feed-2.new known.read.result _ known.prove.2
+      (omega (known.read.is, all, ap length known.split_at.ensures.rest, length-drop known.parts.read known.args.file.now))
+      (known.is_complete.ensures.no known.if-not-is_complete.is))
+
+pub decompress-returns-in-NeedInput {𝓁} : decompress-returns-in-NeedInput-goal {𝓁}
+decompress-returns-in-NeedInput known =
+    let all = rw known.in-NeedInput.is at known.feed-part.ensures.status in
+    ap Some known.truncate.ensures.keeps
+    ∙ sym (whole known.args.file.now known.borrow-feed-2.new known.read.result _ known.prove.2
+        (omega (known.read.is, all, ap length known.split_at.ensures.rest, length-drop known.parts.read known.args.file.now))
+        (known.is_complete.ensures.yes known.if-not-is_complete.is))
+
+pub decompress-returns-in_default {𝓁} : decompress-returns-in_default-goal {𝓁}
+decompress-returns-in_default known =
+    let stops = known.feed-part.ensures.status in
+    sym (nothing known.args.file.now known.borrow-feed-2.new known.read.result _ known.prove.2
+      (elim known.in_default.is [
+        | inl h ↦ (rw h.is at stops) _
+        | inr h ↦ (rw h.is at stops) _
+      ]))

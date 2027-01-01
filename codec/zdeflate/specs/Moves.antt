@@ -1,0 +1,150 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+-- That an encoder can keep `Stands`: what each of its moves needs, and that a state with nothing due tells what it should.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌≤◌
+from Rattle.flate2_blocks.specs use IsPart
+from Rattle.common.specs.Claims use Deflates, deflate_bound
+from Rattle.format.specs.Bits use bits
+from Rattle.lemmas.specs.Base use
+    Bool, List, [], ap, append-nil, append_assoc, ap₂, drop_at, false, inl, length, length-append, lengths, refl,
+    some, subst, sym, true, ◌++◌, ◌∙◌, ◌≡◌
+from Rattle.lemmas.specs.BitLaws use bits-append, length-bits
+from Rattle.lemmas.specs.Steps use deflates, stream
+from Rattle.flate2_zdeflate.specs.State use Encoder, Says, Stands, begin, extra, is_last, most_bits
+from Rattle.flate2_zdeflate.types use stream-Ask as Ask
+from Rattle.flate2_zinflate.specs use Flushed
+from Rattle.flate2_zinflate.specs.Flush use from_head, starts
+from Rattle.flate2_zinflate.specs.Moves use future, future_reads
+from Rattle.flate2_zinflate.specs.Resume use Head
+
+pub begins : Stands begin [] [] 0
+begins = record { older = []; all = refl; says = λ more whole. refl; small = omega }
+
+gives_says : (last : Bool) (given due xs due' out : List ℕ)
+    → due ≡ bits xs ++ due'
+    → Says last given due out
+    → Says last (given ++ xs) due' out
+gives_says last given due xs due' out is = go last
+  where
+    same : (more : List ℕ) → bits (given ++ xs) ++ (due' ++ more) ≡ bits given ++ (due ++ more)
+    same more =
+        ap (λ l. l ++ (due' ++ more)) (bits-append given xs)
+        ∙ append_assoc (bits given) (bits xs) (due' ++ more)
+        ∙ ap (λ l. bits given ++ l) (sym (append_assoc (bits xs) due' more) ∙ ap (λ l. l ++ more) (sym is))
+
+    long : (more : List ℕ) → length (due' ++ more) % 8 ≡ 0 → length (due ++ more) % 8 ≡ 0
+    long more whole = omega (whole, ap length is, length-bits xs, lengths)
+
+    go : (last : Bool) → Says last given due out → Says last (given ++ xs) due' out
+    go false s = λ more whole. ap (λ l. stream l []) (same more) ∙ s more (long more whole)
+    go true (body, pad, is_all, short, reads) =
+        (body, pad,
+          ap (λ l. l ++ due') (bits-append given xs)
+            ∙ append_assoc (bits given) (bits xs) due'
+            ∙ ap (λ l. bits given ++ l) (sym is)
+            ∙ is_all,
+          short,
+          λ more whole. ap (λ l. stream l []) (same more) ∙ reads more (long more whole))
+
+writes_says : (last : Bool) (given older window all ws : List ℕ)
+    → Says false given [] (older ++ window)
+    → IsPart last window all ws
+    → Says last given (bits ws) (older ++ all)
+writes_says last given older window all ws s = go last
+  where
+    before : (more : List ℕ)
+        → length (bits ws ++ more) % 8 ≡ 0
+        → (length more % 8 ≡ 0)
+          × (stream (bits given ++ (bits ws ++ more)) [] ≡ stream (bits ws ++ more) (older ++ window))
+    before more whole = (omega (whole, length-bits ws, lengths), s (bits ws ++ more) whole)
+
+    go : (last : Bool) → IsPart last window all ws → Says last given (bits ws) (older ++ all)
+    go false part = λ more whole. (before more whole).1 ∙ part older more (before more whole).0
+    go true (body, pad, is, short, reads) =
+        (bits given ++ body, pad, ap (λ l. bits given ++ l) is ∙ sym (append_assoc (bits given) body pad), short,
+          λ more whole. (before more whole).1 ∙ reads older more (before more whole).0)
+
+mod _ (e : Encoder) (taken given : List ℕ) (flushes : ℕ) (s : Stands e taken given flushes) where
+  abbrev out : List ℕ
+  out = s.older ++ e.window
+
+  -- It takes bytes.
+  pub takes : (xs : List ℕ)
+      → Stands (record { window = e.window; left = e.left ++ xs; due = e.due; begun = e.begun }) (taken ++ xs) given flushes
+  takes xs = record {
+    older = s.older;
+    all = ap (λ l. l ++ xs) s.all ∙ append_assoc out e.left xs;
+    says = s.says;
+    small = s.small;
+  }
+
+  -- It gives whole bytes of what is due.
+  pub gives : (xs due : List ℕ)
+      → e.due ≡ bits xs ++ due
+      → Stands (record { window = e.window; left = e.left; due = due; begun = e.begun }) taken (given ++ xs) flushes
+  gives xs due is = record {
+    older = s.older;
+    all = s.all;
+    says = gives_says (is_last e.begun) given e.due xs due out is s.says;
+    small = omega (s.small, ap length is, length-append (bits xs) due, length-bits xs, length-append given xs);
+  }
+
+  -- It writes blocks for all that is left, and forgets bytes that no match will reach.
+  pub writes : (begun : Ask) (ws lost window : List ℕ)
+      → e.begun ≡ Ask.More
+      → e.due ≡ []
+      → e.window ++ e.left ≡ lost ++ window
+      → IsPart (is_last begun) e.window (e.window ++ e.left) ws
+      → length ws ≤ deflate_bound (length e.left)
+      → deflate_bound (length e.left) * 8 ≤ 8 * length e.left + 48 * (length e.left / 1024) + 96 * extra begun
+      → Stands (record { window = window; left = []; due = bits ws; begun = begun }) taken given flushes
+  writes begun ws lost window is_more none parts part short room =
+      let joined : (s.older ++ lost) ++ window ≡ s.older ++ (e.window ++ e.left) =
+        append_assoc s.older lost window ∙ ap (λ l. s.older ++ l) (sym parts) in
+      record {
+        older = s.older ++ lost;
+        all = s.all ∙ append_assoc s.older e.window e.left ∙ sym joined ∙ sym (append-nil ((s.older ++ lost) ++ window));
+        says = subst (Says (is_last begun) given (bits ws)) (sym joined)
+            (writes_says (is_last begun) given s.older e.window (e.window ++ e.left) ws
+              (subst (λ d. Says false given d out) none (subst (λ b. Says b given e.due out) (ap is_last is_more) s.says)) part);
+        small = omega (s.small, ap extra is_more, short, room, length-bits ws, ap length joined, ap length none, lengths);
+      }
+
+  -- After a flush whose output is given, what comes next is of no matter.
+  pub settles : e.begun ≡ Ask.Flush
+      → Stands (record { window = e.window; left = e.left; due = e.due; begun = Ask.More }) taken given (flushes + 1)
+  settles is = record {
+    older = s.older;
+    all = s.all;
+    says = subst (λ b. Says (is_last b) given e.due out) is s.says;
+    small = omega (subst (λ b. length given * 8 + length e.due ≤ most_bits (length out) (flushes + extra b)) is s.small);
+  }
+
+  whole : e.left ≡ [] → taken ≡ out
+  whole empty = s.all ∙ ap (λ l. out ++ l) empty ∙ append-nil out
+
+  pub flushed : is_last e.begun ≡ false → e.left ≡ [] → e.due ≡ [] → Flushed given taken
+  flushed not_last empty given_all more =
+      let says : Says false given [] out =
+        subst (λ d. Says false given d out) given_all (subst (λ b. Says b given e.due out) not_last s.says) in
+      starts (given ++ more)
+      ∙ from_head [] (given ++ more)
+      ∙ future_reads Head Head [] taken 0 0 0 0 0 (length given) (given ++ more) tt tt (inl omega)
+          (omega (length-append given more))
+          (ap (λ l. stream l []) (bits-append given more)
+            ∙ says (bits more) (omega (length-bits more))
+            ∙ ap₂ (λ l o. stream (bits l) o) (sym (drop_at given more (length given) refl)) (sym (whole empty)))
+      ∙ ap (future Head taken 0 0 0) (drop_at given more (length given) refl)
+      ∙ sym (from_head taken more)
+
+  pub done : is_last e.begun ≡ true → e.left ≡ [] → e.due ≡ [] → Deflates taken given
+  done last empty given_all =
+      let says : Says true given [] out =
+        subst (λ d. Says true given d out) given_all (subst (λ b. Says b given e.due out) last s.says) in
+      let (body, pad, is, short, reads) = says in
+      let all : bits given ≡ body ++ pad = sym (append-nil (bits given)) ∙ is in
+      deflates taken given body pad all short λ rest.
+        ap (λ l. stream l [])
+          (sym (append_assoc body pad (bits rest)) ∙ ap (λ l. l ++ bits rest) (sym all))
+        ∙ reads (bits rest) (omega (length-bits rest))
+        ∙ ap (λ o. some (o, pad ++ bits rest)) (sym (whole empty))

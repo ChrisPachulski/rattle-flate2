@@ -1,0 +1,171 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names, headers with fields.
+-- That header, body and trailer together are what the references read.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌
+use Rattle.flate2_adler32.specs as adler
+from Rattle.common.specs.Claims use Deflates
+from Rattle.flate2_crc32.specs use crc32
+from Rattle.format.specs.Bytes use big_endian, little_endian
+from Rattle.format.specs.Deflate use inflate
+from Rattle.format.specs.Parser use and_then, expect, if◌then◌else◌, next, require, times, ◌==◌
+use Rattle.format.specs.Zlib as zlib
+use Rattle.flate2_gunzip.specs.Flush as gz
+use Rattle.flate2_gunzip.specs.Reference as gzip
+from Rattle.flate2_gunzip.specs.Rest use members, prepend
+from Rattle.flate2_gunzip.specs.Whole use gunzip_member, low_bits, rest_of_file
+use Rattle.flate2_unzlib.specs.Flush as zz
+from Rattle.flate2_zencode.specs.State use
+    CanHold, Decodes, Flushed, IsHead, NoZero, added, entitled, field, fields, fresh, header, titled, trailer
+from Rattle.flate2_zencode.types use Format
+from Rattle.flate2_zinflate.specs.Arriving use expect_same
+from Rattle.flate2_zinflate.specs.Flush use Flushed as Body_flushed
+from native.List use length
+from std.Bool use Bool, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub is_head : (f : Format) → IsHead f (header f)
+unfolding gzip.header times next and_then if◌then◌else◌
+is_head Format.Gzip = λ more. refl
+is_head Format.Zlib = refl
+
+text_reads : (name more : List ℕ) → NoZero name → gzip.text ((name ++ [ 0 ]) ++ more) ≡ some (name ++ [ 0 ], more)
+unfolding NoZero gzip.text and_then if◌then◌else◌
+text_reads [] more _ = refl
+text_reads (x ∷ xs) more ok =
+    ap (λ b. if b then some ([ 0 ], (xs ++ [ 0 ]) ++ more)
+        else and_then (gzip.text ((xs ++ [ 0 ]) ++ more)) λ ys rest. some (x ∷ ys, rest))
+      {x = x == 0} {y = false} (grind ok.0)
+    ∙ ap (λ d. and_then d λ ys rest. some (x ∷ ys, rest)) (text_reads xs more ok.1)
+
+pub is_titled : (name : List ℕ) (time : ℕ) → NoZero name → IsHead Format.Gzip (titled name time)
+unfolding gzip.header times next and_then if◌then◌else◌
+is_titled [] time _ = λ more. refl
+is_titled (x ∷ xs) time ok = λ more.
+    ap (λ d. and_then d λ _ rest. some (tt, rest)) (text_reads (x ∷ xs) more ok)
+
+times_all : (xs more : List ℕ) → times (length xs) next (xs ++ more) ≡ some (xs, more)
+unfolding times next and_then
+times_all [] more = refl
+times_all (x ∷ xs) more = ap (λ d. and_then d λ ys rest. some (x ∷ ys, rest)) (times_all xs more)
+
+-- an optional field, as the reference reads it
+extra_reads : (a : Bool) (xs more : List ℕ)
+    → length xs ≤ 65535
+    → let all = field a (little_endian 2 (length xs) ++ xs) in
+      gzip.given a gzip.extra (all ++ more) ≡ some (all, more)
+unfolding gzip.extra next and_then if◌then◌else◌
+extra_reads false xs more _ = refl
+extra_reads true xs more fits =
+    let low = length xs % 256 in
+    let high = length xs / 256 % 256 in
+    ap (λ n. and_then (times n next (xs ++ more)) λ bytes rest. some (low ∷ high ∷ bytes, rest))
+      {x = low + 256 * high} {y = length xs} omega
+    ∙ ap (λ d. and_then d λ bytes rest. some (low ∷ high ∷ bytes, rest)) (times_all xs more)
+
+name_reads : (b : Bool) (name more : List ℕ)
+    → NoZero name
+    → gzip.given b gzip.text (field b (name ++ [ 0 ]) ++ more) ≡ some (field b (name ++ [ 0 ]), more)
+unfolding if◌then◌else◌
+name_reads false name more _ = refl
+name_reads true name more ok = text_reads name more ok
+
+-- what the reference does with the fields after the first ten bytes
+abbrev reads_fields : (a b c : Bool) → List ℕ → Option (Unit {0} × List ℕ)
+reads_fields a b c r =
+    and_then (gzip.given a gzip.extra r) λ _ r.
+      and_then (gzip.given b gzip.text r) λ _ r.
+        and_then (gzip.given c gzip.text r) λ _ r. some (tt, r)
+
+fields_read : (a b c : Bool) (extra name comment more : List ℕ)
+    → CanHold extra name comment
+    → reads_fields a b c (fields a b c extra name comment ++ more) ≡ some (tt, more)
+unfolding and_then
+fields_read a b c extra name comment more can =
+    let x = field a (little_endian 2 (length extra) ++ extra) in
+    let y = field b (name ++ [ 0 ]) in
+    let z = field c (comment ++ [ 0 ]) in
+    ap (reads_fields a b c) (append_assoc x (y ++ z) more ∙ ap (λ l. x ++ l) (append_assoc y z more))
+    ∙ ap (λ d. and_then d λ _ r. and_then (gzip.given b gzip.text r) λ _ r.
+          and_then (gzip.given c gzip.text r) λ _ r. some (tt, r))
+        (extra_reads a extra (y ++ (z ++ more)) can.2)
+    ∙ ap (λ d. and_then d λ _ r. and_then (gzip.given c gzip.text r) λ _ r. some (tt, r))
+        (name_reads b name (z ++ more) can.0)
+    ∙ ap (λ d. and_then d λ _ r. some (tt, r)) (name_reads c comment more can.1)
+
+pub is_entitled : (a b c : Bool) (extra name comment : List ℕ) (time hint system : ℕ)
+    → CanHold extra name comment
+    → IsHead Format.Gzip (entitled a b c extra name comment time hint system)
+unfolding gzip.header times next and_then if◌then◌else◌
+is_entitled false false false extra name comment _ _ _ can = λ more. fields_read false false false extra name comment more can
+is_entitled true false false extra name comment _ _ _ can = λ more. fields_read true false false extra name comment more can
+is_entitled false true false extra name comment _ _ _ can = λ more. fields_read false true false extra name comment more can
+is_entitled true true false extra name comment _ _ _ can = λ more. fields_read true true false extra name comment more can
+is_entitled false false true extra name comment _ _ _ can = λ more. fields_read false false true extra name comment more can
+is_entitled true false true extra name comment _ _ _ can = λ more. fields_read true false true extra name comment more can
+is_entitled false true true extra name comment _ _ _ can = λ more. fields_read false true true extra name comment more can
+is_entitled true true true extra name comment _ _ _ can = λ more. fields_read true true true extra name comment more can
+
+-- the trailer, as the references have it
+abbrev is_trailer : (f : Format) → List ℕ → List ℕ
+is_trailer Format.Gzip = gzip.trailer
+is_trailer Format.Zlib = zlib.trailer
+
+same_trailer : (f : Format) (out : List ℕ) → trailer (added (fresh f) out) ≡ is_trailer f out
+unfolding crc32
+same_trailer Format.Gzip out =
+    ap (λ l. little_endian 4 (crc32 out) ++ l)
+      (ap (λ n. little_endian 4 (n % 2 ^ 32)) {x = 0 + length out} {y = length out} omega ∙ low_bits (length out))
+same_trailer Format.Zlib out = ap (big_endian 4) (sym (adler.value_is out))
+
+-- What the references do after the header, which is the same for both
+abbrev rest_of : (tail : List ℕ → List ℕ) → List ℕ → Option (List ℕ × List ℕ)
+rest_of tail r = and_then (inflate r) λ out l. and_then (expect (tail out) l) λ _ l'. some (out, l')
+
+reads : (tail : List ℕ → List ℕ) (taken inner rest : List ℕ)
+    → Deflates taken inner
+    → rest_of tail ((inner ++ tail taken) ++ rest) ≡ some (taken, rest)
+unfolding and_then
+reads tail taken inner rest body =
+    ap (rest_of tail) (append_assoc inner (tail taken) rest)
+    ∙ ap (λ d. and_then d λ out l. and_then (expect (tail out) l) λ _ l'. some (out, l')) (body (tail taken ++ rest))
+    ∙ ap (λ d. and_then d λ _ l'. some (taken, l')) (expect_same (tail taken) rest)
+
+member_is : (head r : List ℕ) → IsHead Format.Gzip head → gzip.member (head ++ r) ≡ rest_of gzip.trailer r
+unfolding gzip.member and_then
+member_is head r good = ap (λ d. and_then d λ _. rest_of gzip.trailer) (good r)
+
+stream_is : (r : List ℕ) → zlib.stream (header Format.Zlib ++ r) ≡ rest_of zlib.trailer r
+unfolding next and_then require if◌then◌else◌
+stream_is r = refl
+
+pub decodes : (f : Format) (head taken inner : List ℕ)
+    → IsHead f head
+    → Deflates taken inner
+    → Decodes f taken (head ++ (inner ++ trailer (added (fresh f) taken)))
+unfolding and_then members prepend
+decodes Format.Gzip head taken inner good body =
+    let file = head ++ (inner ++ trailer (added (fresh Format.Gzip) taken)) in
+    let one : (rest : List ℕ) → gzip.member (file ++ rest) ≡ some (taken, rest) = λ rest.
+      ap gzip.member (append_assoc head _ rest)
+      ∙ member_is head ((inner ++ trailer (added (fresh Format.Gzip) taken)) ++ rest) good
+      ∙ ap (λ t. rest_of gzip.trailer ((inner ++ t) ++ rest)) (same_trailer Format.Gzip taken)
+      ∙ reads gzip.trailer taken inner rest body in
+    (gunzip_member file
+        ∙ ap (λ d. and_then d rest_of_file) (ap gzip.member (sym (append-nil file)) ∙ one [])
+        ∙ ap some (append-nil taken),
+      one)
+decodes Format.Zlib head taken inner good body = λ rest.
+    ap (λ h. zlib.stream ((h ++ (inner ++ trailer (added (fresh Format.Zlib) taken))) ++ rest)) good
+    ∙ stream_is ((inner ++ trailer (added (fresh Format.Zlib) taken)) ++ rest)
+    ∙ ap (λ t. rest_of zlib.trailer ((inner ++ t) ++ rest)) (same_trailer Format.Zlib taken)
+    ∙ reads zlib.trailer taken inner rest body
+
+pub flushes : (f : Format) (head taken inner : List ℕ)
+    → IsHead f head
+    → Body_flushed inner taken
+    → Flushed f (head ++ inner) taken
+flushes Format.Gzip head taken inner good body = gz.header_flushed head inner taken good body
+flushes Format.Zlib head taken inner good body =
+    subst (λ h. Flushed Format.Zlib (h ++ inner) taken) (sym good) (zz.header_flushed 0x78 0x9c inner taken refl body)

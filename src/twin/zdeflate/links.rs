@@ -1,0 +1,131 @@
+// Made by twin/make.py from a proved .rt file, which is the one to edit. Nothing is proved of this copy.
+// From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Changed for zstream
+
+//! For each place of the input, the last place before it whose first bytes have the same hash.
+
+use crate::twin::zdeflate::part::zeros;
+use crate::twin::bytes::load64;
+
+/// So many links from a multiple of it on lie in a row.
+pub(crate) const PART: usize = 4096;
+
+/// Links are kept for so many places, and there are as many slots. For a short input there are fewer, down to 512.
+const PLACES: usize = 1 << 16;
+
+/// A slot is as many of a hash's high bits as give `PLACES` slots, or 512.
+const SHIFT: u32 = 48;
+const SHORT: u32 = 55;
+
+/// A place is kept as its low 16 bits. What is found here has to be compared with the input.
+pub(crate) struct Links {
+    heads: Vec<u16>,
+    /// The slots are those up to this. It is one less than a power of 2.
+    mask: usize,
+    shift: u32,
+    /// The first place that has no link yet.
+    pub(crate) next: usize,
+    earlier: Vec<u16>,
+}
+
+/// Makes the first `len` items 0, and more room if there are fewer.
+fn clean(items: &mut Vec<u16>, len: usize)
+{
+    if items.len() < len {
+        *items = zeros(len);
+    } else {
+        items.split_at_mut(len).0.fill(0);
+    }
+}
+
+impl Links {
+    pub(crate) fn new() -> Links {
+        Links {
+            heads: zeros(1),
+            mask: 0,
+            shift: SHORT,
+            next: 0,
+            earlier: zeros(1 + PART),
+        }
+    }
+
+    /// Forgets all links, for an input of `len` bytes at most. This takes no longer than such an input needs.
+    pub(crate) fn clear(&mut self, len: usize) {
+        self.shift = (len as u64).leading_zeros().max(SHIFT).min(SHORT);
+        let count = 1usize.wrapping_shl(64 - self.shift);
+        self.mask = count.wrapping_sub(1) % PLACES;
+        clean(&mut self.heads, self.mask + 1);
+        clean(&mut self.earlier, self.mask + 1 + PART);
+        self.next = 0;
+    }
+
+    /// Links the places from `from` to `to` by their first `key` bytes.
+    #[inline(never)]
+    pub(crate) fn add(&mut self, data: &[u8], mut from: usize, to: usize, key: u32)
+    {
+        // A product's bits depend only on the bits of the factors that are not above them.
+        let factor = 0x9e37_79b1_85eb_ca87u64.wrapping_shl(key.wrapping_mul(8).wrapping_neg());
+        'rows: while from < to {
+            let count = (to - from).min(PART - from % PART);
+            self.add_row(data, from, count, factor);
+            from += count;
+        }
+    }
+
+    /// The same for `count` places, whose links have to lie in a row.
+    #[inline(always)]
+    fn add_row(&mut self, data: &[u8], from: usize, count: usize, factor: u64)
+    {
+        let mut i = 0;
+        let (mask, shift) = (self.mask, self.shift);
+        let (heads, earlier) = (
+            self.heads.as_mut_slice(),
+            self.earlier.split_at_mut(from & self.mask).1,
+        );
+        'places: while i < count {
+            let slot = (load64(data, from + i).wrapping_mul(factor) >> shift) as usize & mask;
+            earlier[i] = heads[slot];
+            heads[slot] = (from + i & 0xffff) as u16;
+            i += 1;
+        }
+        self.next = from + count;
+    }
+
+    #[inline(always)]
+    pub(crate) fn before(&self, place: usize) -> usize
+    {
+        self.earlier[place & self.mask] as usize
+    }
+
+    /// Leaves out the links of the places before `to`.
+    pub(crate) fn skip(&mut self, to: usize) {
+        self.next = self.next.max(to);
+    }
+
+    /// How far back the last link leads.
+    pub(crate) fn newest(&self) -> usize {
+        let place = self.next.wrapping_sub(1);
+        place.wrapping_sub(self.before(place)) & 0xffff
+    }
+
+    /// How many links to try from `from` to `to`. Where all are short, a long match lies many links back.
+    pub(crate) fn depth(&self, from: usize, to: usize, usual: usize) -> usize
+    {
+        let mut at = to;
+        'samples: while at - from > 61 {
+            at -= 61;
+            if at.wrapping_sub(self.before(at)) & 0xffff > 128 {
+                return usual;
+            }
+        }
+        64
+    }
+
+    /// The links of the part that starts at `from`.
+    pub(crate) fn part(&self, from: usize) -> &[u16]
+    {
+        self.earlier.split_at(from & self.mask).1
+    }
+}

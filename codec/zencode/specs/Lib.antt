@@ -1,0 +1,13 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names, exports.
+pub mod Both
+pub mod Driving
+pub mod Feeding
+pub mod Formats
+pub mod State
+pub from Rattle.flate2_zdeflate.specs.State use most
+pub from Rattle.flate2_zdeflate.types use stream-Ask as Ask, stream-Progress as Progress, stream-Status as Status
+pub from Both use around, begins, describes, entitles, gzip_message, gzip_round_trip, never_more, zlib_message, zlib_round_trip
+unfoldable pub from State use NoZero
+pub from State use
+    CanHold, Decodes, Describes, Drives, Entitles, Feeds, Flushed, Held, Sends, Stands, Stops, Tells, Wrapped, added, begin, begun,
+    described, ended, entitled, field, fields, flags, fresh, header, marks, titled, trailer, with_head, wrapped

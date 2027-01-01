@@ -1,0 +1,53 @@
+-- What two calls of a `Gunzip` say together, and what its last one says.
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌≤◌
+from Rattle.flate2_gunzip.specs use gunzip, prepend
+from Rattle.flate2_gunzip.specs.Rest use Answer
+from Rattle.flate2_gunzip.specs.Whole use prepend_same
+from native.List use drop, drop-drop, drop_of_length-le, length, length-take, take
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+take_both : (n : ℕ) (xs ys : List ℕ) → take (length xs + n) (xs ++ ys) ≡ xs ++ take n ys
+take_both n [] ys = ap (λ m. take m ys) {x = 0 + n} {y = n} omega
+take_both n (x ∷ xs) ys =
+    ap (λ m. take m (x ∷ xs ++ ys)) {x = suc (length xs) + n} {y = suc (length xs + n)} omega
+    ∙ ap (x ∷◌) (take_both n xs ys)
+
+pub prepend_none : (a : Answer) → prepend [] a ≡ a
+unfolding prepend
+prepend_none none = refl
+prepend_none (some xs) = refl
+
+mod _ (file : List ℕ) (old new : List ℕ → Answer) (out part out' : List ℕ) (read wrote r w : ℕ) where
+  pub goes_on :
+      gunzip file ≡ prepend (take wrote out) (old (drop read file))
+      → ((rest : List ℕ) → old (drop read file ++ rest) ≡ prepend (take w part) (new (drop r (drop read file) ++ rest)))
+      → out' ≡ take wrote out ++ part
+      → wrote ≤ length out
+      → gunzip file ≡ prepend (take (wrote + w) out') (new (drop (read + r) file))
+  goes_on so_far same is inside =
+      let long : length (take wrote out) ≡ wrote = omega (length-take wrote out, inside) in
+      so_far
+      ∙ ap (prepend (take wrote out))
+          (ap old (sym (append-nil (drop read file))) ∙ same []
+            ∙ ap (λ l. prepend (take w part) (new l)) (append-nil _ ∙ drop-drop r read file))
+      ∙ prepend_same (take wrote out) (take w part) _
+      ∙ ap (λ l. prepend l (new (drop (read + r) file)))
+          (sym (ap₂ (λ n l. take (n + w) l) (sym long) is ∙ take_both w (take wrote out) part))
+
+mod _ (file : List ℕ) (rest : List ℕ → Answer) (read : ℕ) (front : List ℕ)
+    (so_far : gunzip file ≡ prepend front (rest (drop read file))) where
+  pub nothing : rest (drop read file) ≡ none → gunzip file ≡ none
+  unfolding prepend
+  nothing is = so_far ∙ ap (prepend front) is
+
+  pub over : length file ≤ read → rest [] ≡ none → gunzip file ≡ none
+  over all is = nothing (ap rest (drop_of_length-le file all) ∙ is)
+
+  pub whole : length file ≤ read → rest [] ≡ some [] → gunzip file ≡ some front
+  unfolding prepend
+  whole all is =
+      so_far ∙ ap (λ l. prepend front (rest l)) (drop_of_length-le file all) ∙ ap (prepend front) is
+      ∙ ap some (append-nil front)

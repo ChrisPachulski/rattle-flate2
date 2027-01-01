@@ -1,0 +1,104 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+-- How the decoder's fields stand for what is left to decode.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.flate2_unzlib.specs.Rest use Answer, Sums, body_from, cmf_from, flg_from, trailer_from
+from Rattle.flate2_adler32.specs use start
+from Rattle.format.specs.Deflate use inflate
+from Rattle.flate2_unzlib.types use Mode, Progress, State, Status
+from Rattle.flate2_zinflate.specs.Parts use Mends, Mismatched
+from Rattle.flate2_zinflate.specs.State use Local, Waiting as Waits_for
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+abbrev pub rest_of : Mode → Sums → (body : List ℕ → Answer) → List ℕ → Answer
+rest_of Mode.Cmf s body = cmf_from
+rest_of (Mode.Flg cmf) s body = flg_from cmf
+rest_of Mode.Body s body = body_from body s
+rest_of (Mode.Trailer at) s body = trailer_from at s
+rest_of Mode.Done s body = λ rest. some ([], rest)
+rest_of Mode.Bad s body = λ _. none
+rest_of Mode.Wrong s body = λ _. none
+
+abbrev pub Suits : Mode → Sums → (body : List ℕ → Answer) → Type 0
+Suits Mode.Cmf s body = s ≡ start × ((rest : List ℕ) → body rest ≡ inflate rest)
+Suits (Mode.Flg cmf) s body = s ≡ start × ((rest : List ℕ) → body rest ≡ inflate rest)
+Suits (Mode.Trailer at) s body = at < 4
+Suits Mode.Body s body = Local body
+Suits _ s body = Unit {0}
+
+-- One byte at a time is taken in all of these.
+abbrev pub IsByte : Mode → Type 0
+IsByte Mode.Cmf = Unit {0}
+IsByte (Mode.Flg cmf) = Unit {0}
+IsByte (Mode.Trailer at) = Unit {0}
+IsByte _ = ⊥
+
+-- What is still to come, as a function of the bytes that are still to come.
+abbrev pub future : State → List ℕ → Answer
+future s = rest_of s.mode s.sums s.body
+
+abbrev pub Fine : State → Type 0
+Fine s = Suits s.mode s.sums s.body
+
+abbrev pub wrong_mode : Mode → Bool
+wrong_mode Mode.Wrong = true
+wrong_mode _ = false
+
+abbrev pub wrong : State → Bool
+wrong s = wrong_mode s.mode
+
+-- What taking the byte `x` leaves
+pub record Takes (s : State) (x : ℕ) (s' : State) : Type 0 where
+  pub fine : Fine s'
+  pub same : (rest : List ℕ) → future s (x ∷ rest) ≡ future s' rest
+  pub mends : wrong s' ≡ true → Mends 4 (future s) (some ([], []))
+
+mod _ (input out : ℕ) (rest : List ℕ → Answer) where
+  abbrev pub Means : Progress → Status → Type 0
+  Means p Status.NeedInput = p.read ≡ input × rest [] ≡ none
+  Means p Status.NeedOutput = p.wrote ≡ out
+  Means p Status.Done = (left : List ℕ) → rest left ≡ some ([], left)
+  Means p Status.Invalid = (left : List ℕ) → rest left ≡ none
+  Means p Status.Mismatch = (left : List ℕ) → rest left ≡ none
+
+  abbrev pub Stops : Progress → Type 0
+  Stops p = Means p p.status
+
+-- The body is left without a byte being read.
+abbrev pub rank : Mode → ℕ
+rank Mode.Body = 1
+rank _ = 0
+
+pub rank_small : (m : Mode) → rank m ≤ 1
+rank_small Mode.Cmf = omega
+rank_small (Mode.Flg x) = omega
+rank_small Mode.Body = omega
+rank_small (Mode.Trailer x) = omega
+rank_small Mode.Done = omega
+rank_small Mode.Bad = omega
+rank_small Mode.Wrong = omega
+
+-- Nothing that was decoded is held back. Only the body gives output, and it waits for more bits than there are.
+abbrev pub Settled : Mode → (body : List ℕ → Answer) → Type 0
+Settled Mode.Body body = Waits_for body
+Settled _ body = Unit {0}
+
+abbrev pub Settles : Status → State → Type 0
+Settles Status.NeedInput s = Settled s.mode s.body
+Settles _ s = Unit {0}
+
+abbrev pub Waiting : (rest : List ℕ → Answer) → Type 0
+Waiting rest = (s : State) × Settled s.mode s.body × ((more : List ℕ) → rest more ≡ future s more)
+
+abbrev pub Drains : Status → (rest : List ℕ → Answer) → Type 0
+Drains Status.NeedInput rest = Waiting rest
+Drains _ rest = Unit {0}
+
+-- With other bytes in the place of the checksum, from the wrong one on, `input` would have gone on to end the stream,
+-- and `out` would have been all that was left of it.
+abbrev pub Blames : Status → (old : List ℕ → Answer) (input : List ℕ) (read : ℕ) (out : List ℕ) → Type 0
+Blames Status.Mismatch old input read out = Mismatched 4 old input read (some (out, []))
+Blames _ old input read out = Unit {0}

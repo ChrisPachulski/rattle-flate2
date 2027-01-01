@@ -1,0 +1,8 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rattle_flate2.crate.needs use engine-impl-Encoder-gzip-entitle-requires-goal
+
+-- A new encoder has a header that can still be changed.
+pub engine-impl-Encoder-gzip-entitle-requires {𝓁} : engine-impl-Encoder-gzip-entitle-requires-goal {𝓁}
+engine-impl-Encoder-gzip-entitle-requires known = known.new-body.ensures.value

@@ -42,19 +42,19 @@ fn message(result: std::io::Result<Vec<u8>>) -> String {
 
 #[test]
 fn checksums() {
-    let mut crc = crate::crc32::Crc::default();
+    let mut crc = crate::Crc::default();
     crc.update(b"123456789");
     assert_eq!(crc.sum(), 0xCBF4_3926);
     crc.update(&[7; 1000]);
-    let mut slow = crate::crc32::Crc::default();
+    let mut slow = crate::Crc::default();
     for b in b"123456789".iter().chain([7; 1000].iter()) {
         slow.update(&[*b]);
     }
-    assert_eq!(crc.trailer(), slow.trailer());
+    assert_eq!((crc.sum(), crc.amount()), (slow.sum(), 1009));
     // Long parts, whose words are moved, and short ones, which go through the tables.
     let long: Vec<u8> = (0..100_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect();
     for size in [6143, 6144, 6145, 7000, 32768, 32769, 99_999] {
-        let (mut whole, mut parts) = (crate::crc32::Crc::default(), crate::crc32::Crc::default());
+        let (mut whole, mut parts) = (crate::Crc::default(), crate::Crc::default());
         whole.update(b"before");
         whole.update(&long[..size]);
         parts.update(b"before");
@@ -63,7 +63,6 @@ fn checksums() {
         }
         assert_eq!(whole.sum(), parts.sum());
     }
-    assert_eq!(crc.trailer()[4..], [0xF1, 3, 0, 0]);
 }
 
 #[test]
@@ -144,9 +143,7 @@ fn zlib_and_raw_streams() {
     let mut out = Vec::new();
     read::DeflateDecoder::new(&HELLO[10..]).read_to_end(&mut out).unwrap();
     assert_eq!(out, b"hello hello hello hello\n");
-    let mut adler = crate::adler32::Adler::default();
-    adler.update(&out);
-    let good: Vec<u8> = [&[0x78, 0xDA][..], &HELLO[10..21], &adler.sum().to_be_bytes()].concat();
+    let good: Vec<u8> = [&[0x78, 0xDA][..], &HELLO[10..21], &adler(&out).to_be_bytes()].concat();
     let text = "some text to compress ".repeat(1_000);
     for (stream, plain) in [(good.clone(), out), (zlib_of(text.as_bytes()), text.into_bytes())] {
         let mut out = Vec::new();
@@ -181,19 +178,22 @@ fn zlib_of(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// By RFC 1950.
+fn adler(bytes: &[u8]) -> u32 {
+    let (mut a, mut b) = (1, 0);
+    for byte in bytes {
+        a = (a + *byte as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    b << 16 | a
+}
+
 #[test]
 fn adler_by_blocks() {
+    assert_eq!(adler(b"Wikipedia"), 0x11E6_0398);
     let bytes: Vec<u8> = (0..100_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8 | 0x81).collect();
-    let mut whole = crate::adler32::Adler::default();
-    whole.update(&bytes);
-    let mut slow = crate::adler32::Adler::default();
-    for part in bytes.chunks(37) {
-        slow.update(part);
-    }
-    assert_eq!(whole.sum(), slow.sum());
-    let mut wikipedia = crate::adler32::Adler::default();
-    wikipedia.update(b"Wikipedia");
-    assert_eq!(wikipedia.sum(), 0x11E6_0398);
+    let stream = zlib_of(&bytes);
+    assert_eq!(stream[stream.len() - 4..], adler(&bytes).to_be_bytes());
 }
 
 #[test]
@@ -227,7 +227,7 @@ fn refuses_damage() {
 fn headers_with_everything() {
     let mut gz = vec![0x1F, 0x8B, 8, 0b11110, 1, 2, 3, 4, 0, 3, 3, 0, b'x', b'y', b'z'];
     gz.extend_from_slice(b"name\0comment\0");
-    let mut crc = crate::crc32::Crc::default();
+    let mut crc = crate::Crc::default();
     crc.update(&gz);
     gz.extend_from_slice(&crc.sum().to_le_bytes()[..2]);
     gz.extend_from_slice(&hello()[10..]);
@@ -236,4 +236,146 @@ fn headers_with_everything() {
     }
     gz[12] = b'w';
     assert_eq!(message(write(&gz, 3)), "corrupt gzip stream does not have a matching checksum");
+}
+
+#[test]
+fn checksums_combine() {
+    let bytes: Vec<u8> = (0..50_000u32).map(|i| (i.wrapping_mul(i) >> 9) as u8).collect();
+    for at in [0, 1, 7, 4096, 49_999, 50_000] {
+        let (mut whole, mut first, mut second) = (crate::Crc::new(), crate::Crc::new(), crate::Crc::new());
+        whole.update(&bytes);
+        first.update(&bytes[..at]);
+        second.update(&bytes[at..]);
+        first.combine(&second);
+        assert_eq!((first.sum(), first.amount()), (whole.sum(), whole.amount()));
+        first.update(b"more");
+        whole.update(b"more");
+        assert_eq!(first.sum(), whole.sum());
+    }
+}
+
+#[test]
+fn members_from_a_reader() {
+    use crate::{bufread, read};
+    let mut two = hello();
+    two.extend_from_slice(&compress(b"more"));
+    let mut out = Vec::new();
+    read::MultiGzDecoder::new(&two[..]).read_to_end(&mut out).unwrap();
+    assert_eq!(out, b"hello hello hello hello\nmore");
+    // What follows the first member stays.
+    let mut first = bufread::GzDecoder::new(&two[..]);
+    out.clear();
+    first.read_to_end(&mut out).unwrap();
+    assert_eq!(first.into_inner(), &two[29..]);
+    two.push(0);
+    let error = read::MultiGzDecoder::new(&two[..]).read_to_end(&mut out).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+}
+
+#[test]
+fn header_fields() {
+    use crate::{GzBuilder, read, write};
+    let builder = GzBuilder::new().mtime(7).operating_system(3).extra("xyz").filename("name").comment("");
+    let mut e = builder.clone().write(Vec::new(), Compression::best());
+    e.write_all(b"text").unwrap();
+    let gz = e.finish().unwrap();
+    assert_eq!(gz[..27], *b"\x1F\x8B\x08\x1C\x07\0\0\0\x02\x03\x03\0xyzname\0\0\x2B\x49\xAD\x28\x01\0".first_chunk::<27>().unwrap());
+    let mut again = Vec::new();
+    builder.read(&b"text"[..], Compression::best()).read_to_end(&mut again).unwrap();
+    assert_eq!(gz, again);
+    let d = read::GzDecoder::new(&gz[..]);
+    let header = d.header().unwrap();
+    assert_eq!((header.mtime(), header.operating_system()), (7, 3));
+    assert_eq!((header.extra(), header.filename(), header.comment()), (Some(&b"xyz"[..]), Some(&b"name"[..]), Some(&b""[..])));
+    let mut d = write::GzDecoder::new(Vec::new());
+    assert!(d.header().is_none());
+    d.write_all(&gz).unwrap();
+    assert_eq!(d.header().unwrap().filename(), Some(&b"name"[..]));
+    // A single member is all that it takes.
+    assert_eq!(d.write(&gz).unwrap(), 0);
+    assert_eq!(d.finish().unwrap(), b"text");
+}
+
+#[test]
+fn from_buffer_to_buffer() {
+    use crate::{Compress, Decompress, FlushCompress, FlushDecompress, Status};
+    let text = "from one buffer to another ".repeat(3_000);
+    for zlib in [false, true] {
+        let mut c = Compress::new(Compression::fast(), zlib);
+        let mut stream = Vec::with_capacity(10_000);
+        assert_eq!(c.compress_vec(text.as_bytes(), &mut stream, FlushCompress::Finish).unwrap(), Status::StreamEnd);
+        assert_eq!((c.total_in(), c.total_out()), (text.len() as u64, stream.len() as u64));
+        assert!(c.compress(b"more", &mut [0; 9], FlushCompress::None).is_err());
+        let mut d = Decompress::new(zlib);
+        let (mut out, mut at) = (Vec::new(), 0);
+        loop {
+            let mut part = Vec::with_capacity(1_000);
+            let status = d.decompress_vec(&stream[at..], &mut part, FlushDecompress::None).unwrap();
+            at = d.total_in() as usize;
+            out.extend_from_slice(&part);
+            if status == Status::StreamEnd {
+                break;
+            }
+        }
+        assert!(out == text.as_bytes() && at == stream.len());
+        assert_eq!(d.decompress(&[], &mut [0; 9], FlushDecompress::None).unwrap(), Status::StreamEnd);
+    }
+    // FDICT, and the checksum of a dictionary.
+    let error = Decompress::new(true).decompress(&[0x78, 0xBB, 1, 2, 3, 4], &mut [0; 9], FlushDecompress::None).unwrap_err();
+    assert_eq!(error.needs_dictionary(), Some(0x0102_0304));
+}
+
+/// A flush that has no room for its output, and then the end.
+#[test]
+fn an_end_after_half_a_flush() {
+    use crate::{Compress, Decompress, FlushCompress, FlushDecompress, Status};
+    for zlib in [false, true] {
+        let mut c = Compress::new(Compression::default(), zlib);
+        let (mut stream, mut few) = (Vec::new(), [0; 3]);
+        assert_eq!(c.compress(b"some text", &mut few, FlushCompress::Sync).unwrap(), Status::Ok);
+        stream.extend_from_slice(&few);
+        loop {
+            let before = c.total_out();
+            let status = c.compress(b"", &mut few, FlushCompress::Finish).unwrap();
+            stream.extend_from_slice(&few[..(c.total_out() - before) as usize]);
+            if status == Status::StreamEnd {
+                break;
+            }
+        }
+        let mut text = Vec::with_capacity(100);
+        assert_eq!(Decompress::new(zlib).decompress_vec(&stream, &mut text, FlushDecompress::None).unwrap(), Status::StreamEnd);
+        assert_eq!(text, b"some text");
+    }
+}
+
+#[test]
+fn whole_buffers() {
+    use crate::whole::{gunzip, gzip, zlib};
+    let text = "a whole text at once ".repeat(70_000);
+    for part in [0, 1, 50, 100_000, text.len()] {
+        let part = &text.as_bytes()[..part];
+        let gz = gzip(part, Compression::default());
+        assert_eq!(gunzip(&gz).unwrap(), part);
+        assert_eq!(read(&gz).unwrap(), part);
+        assert_eq!(gunzip(&[&gz[..], &gz[..]].concat()).unwrap(), [part, part].concat());
+        assert!(gunzip(&gz[..gz.len() - 1]).is_none());
+        let mut out = Vec::new();
+        crate::read::ZlibDecoder::new(&zlib(part, Compression::fast())[..]).read_to_end(&mut out).unwrap();
+        assert_eq!(out, part);
+    }
+    assert!(gunzip(b"").is_none() && gunzip(b"abc").is_none());
+}
+
+#[test]
+fn levels() {
+    let text: String = (0..20_000u32).map(|i| format!("{{\"id\":{},\"n\":{}}},", i, i.wrapping_mul(7919) % 1000)).collect();
+    let mut sizes = Vec::new();
+    for level in 0..=10 {
+        let mut e = GzEncoder::new(Vec::new(), Compression::new(level));
+        e.write_all(text.as_bytes()).unwrap();
+        let gz = e.finish().unwrap();
+        assert_eq!(read(&gz).unwrap(), text.as_bytes());
+        sizes.push(gz.len());
+    }
+    assert!(sizes[0] > text.len() && sizes[1] > sizes[6] && sizes[6] >= sizes[9]);
 }

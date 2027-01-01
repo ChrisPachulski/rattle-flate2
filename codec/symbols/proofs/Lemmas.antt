@@ -1,0 +1,11 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+-- Changed for zstream
+
+pub mod Fixed
+pub mod Table
+pub mod Fill
+pub mod Header
+pub mod Entries
+pub mod Symbols

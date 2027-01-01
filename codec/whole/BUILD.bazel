@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "flate2_whole",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//codec/gunzip:flate2_gunzip",
+        "//codec/unzlib:flate2_unzlib",
+        "//codec/zdeflate:flate2_zdeflate",
+        "//codec/zencode:flate2_zencode",
+        "//codec/zinflate:flate2_zinflate",
+        "@rattle//examples/zlib/common",
+        "@rattle//examples/zlib/format",
+        "@rattle//examples/zlib/lemmas",
+        "@rattle//library/std",
+    ],
+)

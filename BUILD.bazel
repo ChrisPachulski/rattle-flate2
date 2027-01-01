@@ -4,8 +4,18 @@ rattle_library(
     name = "rattle_flate2",
     # The proof reads the layouts of the types in this crate's constants.
     const_eval = True,
+    # It uses the proved crates in codec/, and not their twin in src/twin, which is for cargo.
+    crate_features = ["rattle"],
     visibility = ["//visibility:public"],
-    deps = ["@rattle//library/std"],
+    deps = [
+        "//codec/adler32:flate2_adler32",
+        "//codec/crc32:flate2_crc32",
+        "//codec/whole:flate2_whole",
+        "//codec/zdeflate:flate2_zdeflate",
+        "//codec/zencode:flate2_zencode",
+        "//codec/zinflate:flate2_zinflate",
+        "@rattle//library/std",
+    ],
 )
 
 # The unit tests, compiled by Rattle: bazel test //:rattle_flate2_test

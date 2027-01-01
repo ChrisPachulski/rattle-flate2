@@ -1,0 +1,62 @@
+// Made by twin/make.py from a proved .rt file, which is the one to edit. Nothing is proved of this copy.
+// From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Changed for zstream
+
+//! A token has a literal, or 253 plus a match's length, in its low nine bits. A match has its distance less 1
+//! in the next fifteen bits, and then its distance symbol plus 1. The high nine bits of a literal's may have
+//! 256 plus a second literal.
+
+/// The symbol that ends a block.
+pub(crate) const END: usize = 256;
+
+/// Where the distance symbols are in a list of counts, after those of literals and lengths.
+pub const NEAR: usize = 288;
+
+/// How long a list of counts is.
+pub const ALL: usize = 320;
+
+/// So many tokens stand for fewer than 2^32 bytes.
+const SHORT: usize = 65536;
+
+/// How many bytes the tokens stand for.
+pub(crate) fn span(tokens: &[u32], most: usize) -> usize
+{
+    let (mut rest, mut sum) = (tokens, 0);
+    'parts: while rest.len() > 0 {
+        let (part, later) = rest.split_at(if rest.len() < SHORT {
+            rest.len()
+        } else {
+            SHORT
+        });
+        sum += short_span(part) as usize;
+        rest = later;
+    }
+    sum
+}
+
+/// A narrow sum with no branch suits vectors.
+fn short_span(tokens: &[u32]) -> u32
+{
+    let (mut i, mut sum) = (0, 0);
+    'tokens: while i < tokens.len() {
+        let t = tokens[i];
+        sum += 1 + t / 0x8000_0000 + t / 256 % 2 * (t % 256 + 2);
+        i += 1;
+    }
+    sum
+}
+
+/// Moves the tokens from `from` to `to` to the front.
+pub(crate) fn move_down(tokens: &mut [u32], from: usize, to: usize)
+{
+    if from == 0 {
+        return;
+    }
+    let mut i = 0;
+    'tokens: while i < to - from {
+        tokens[i] = tokens[from + i];
+        i += 1;
+    }
+}

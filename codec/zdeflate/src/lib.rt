@@ -1,0 +1,14 @@
+// From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+//! A DEFLATE encoder (RFC 1951) that takes its input and gives its output in parts.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod fast;
+mod links;
+mod part;
+mod planned;
+mod prices;
+mod stream;
+
+pub use stream::{Ask, Deflate, Progress, Status};

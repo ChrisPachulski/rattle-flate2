@@ -1,0 +1,84 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+pub mod Fold
+pub mod Sums
+pub mod Tables
+
+-- CRC-32, as RFC 1952 defines it in 8: a bit at a time, on a register that starts and ends inverted.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from Rattle.format.specs.Parser use if◌then◌else◌, ◌==◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from native.List use drop, get_or, length
+from std.Option use Option, none, some
+from std.List use List, [], ◌++◌, ◌∷◌
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub polynomial : ℕ
+polynomial = 0xEDB88320
+
+abbrev pub ones : ℕ
+ones = 2 ^ 32 - 1
+
+-- one bit of a byte
+unfoldable pub shift : ℕ → ℕ
+shift c = if c % 2 == 1 then bit_xor (c / 2) polynomial else c / 2
+
+unfoldable pub shifts : (bits c : ℕ) → ℕ
+shifts zero c = c
+shifts (suc n) c = shifts n (shift c)
+
+-- the register after some bytes
+unfoldable pub run : (register : ℕ) → List ℕ → ℕ
+run c [] = c
+run c (x ∷ xs) = run (shifts 8 (bit_xor c x)) xs
+
+unfoldable pub crc32 : List ℕ → ℕ
+crc32 bytes = bit_xor (run ones bytes) ones
+
+-- An update by parts is an update by the whole.
+pub run-append : (c : ℕ) (xs ys : List ℕ) → run c (xs ++ ys) ≡ run (run c xs) ys
+unfolding run
+run-append c [] ys = refl
+run-append c (x ∷ xs) ys = run-append (shifts 8 (bit_xor c x)) xs ys
+
+pub run-none : (c : ℕ) → run c [] ≡ c
+unfolding run
+run-none c = refl
+
+pub run-next : (c x : ℕ) (xs : List ℕ) → run c (x ∷ xs) ≡ run (shifts 8 (bit_xor c x)) xs
+unfolding run
+run-next c x xs = refl
+
+pub shift-odd : (c : ℕ) → c % 2 ≡ 1 → shift c ≡ bit_xor (c / 2) polynomial
+unfolding shift if◌then◌else◌
+shift-odd c h = ap (λ b. if b then bit_xor (c / 2) polynomial else c / 2) ((eqb-eq-true_iff (c % 2) 1).1 h)
+
+pub shift-even : (c : ℕ) → ¬ (c % 2 ≡ 1) → shift c ≡ c / 2
+unfolding shift if◌then◌else◌
+shift-even c h = ap (λ b. if b then bit_xor (c / 2) polynomial else c / 2) ((eqb-eq-false_iff (c % 2) 1).1 h)
+
+-- ---- four words
+
+abbrev pub four : (a b c d : ℕ) → List ℕ → List ℕ
+four a b c d rest = little_endian 8 a ++ (little_endian 8 b ++ (little_endian 8 c ++ (little_endian 8 d ++ rest)))
+
+abbrev pub Four : List ℕ → Option (ℕ × ℕ × ℕ × ℕ) → Type 0
+Four bytes none = Unit {0}
+Four bytes (some r) = 32 ≤ length bytes × bytes ≡ four r.0 r.1 r.2 r.3 (drop 32 bytes)
+
+-- ---- sums, for `fold` and `Sums`
+
+abbrev pub byte : List ℕ → ℕ → ℕ
+byte bytes i = get_or bytes i 0
+
+abbrev pub near : List ℕ
+near = 290 ∷ 366 ∷ 422 ∷ 600 ∷ []
+
+abbrev pub wide : List ℕ
+wide = 1927 ∷ 2181 ∷ 4018 ∷ []
+
+-- `b` with what the sums at these distances before place `n` add to it
+unfoldable pub plus : (ds : List ℕ) (b : ℕ) (sums : ℕ → ℕ) (n : ℕ) → ℕ
+plus [] b sums n = b
+plus (d ∷ ds) b sums n = plus ds (bit_xor b (sums (n - d))) sums n

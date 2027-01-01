@@ -1,0 +1,434 @@
+// Made by twin/make.py from a proved .rt file, which is the one to edit. Nothing is proved of this copy.
+// From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names, fault.
+//! One step of the decoder: a number, a symbol or a run of stored bytes. It writes only to the
+//! window, which is an argument, so that it can be the caller's buffer.
+
+use crate::twin::bytes::put;
+use crate::twin::common::{
+    Code, SLACK, copy_exact, distance_base, distance_extra, length_base, length_extra, order,
+};
+use crate::twin::zinflate::bits::{Bits, Found, split};
+use crate::twin::symbols::{Tables, header, symbols};
+
+/// What the next bits are.
+#[derive(Clone, Copy)]
+pub enum Mode {
+    /// A block's first three bits
+    Head,
+    /// LEN of a stored block
+    StoredLen,
+    /// NLEN, after this LEN
+    StoredCheck(usize),
+    /// So many stored bytes
+    Raw(usize),
+    /// HLIT, HDIST and HCLEN
+    Counts,
+    /// The lengths of the code length code. There are `.0` literals' and `.1` lengths in all to come after them,
+    /// and it has `.2` of `.3`.
+    Triples(usize, usize, usize, usize),
+    /// The lengths of both codes, of which it has `.2`
+    Runs(usize, usize, usize),
+    /// The extra bits of the code length symbol `.3`
+    RunExtra(usize, usize, usize, usize),
+    /// A literal, a length or the end of the block
+    Symbol,
+    /// The extra bits of a length symbol, less 257
+    LenExtra(usize),
+    /// The distance symbol of a match of this length
+    Dist(usize),
+    /// The extra bits of the distance symbol `.1`, for a match of length `.0`
+    DistExtra(usize, usize),
+    Done,
+    Bad,
+}
+
+/// Why a stream is malformed. Nothing is proved about this: it is for messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// It isn't.
+    Nothing,
+    /// The type of a block
+    Block,
+    /// The length of a stored block and its complement
+    Stored,
+    /// HLIT or HDIST
+    Counts,
+    /// The code length code, which had so many lengths
+    First(usize),
+    /// A run of code lengths
+    Run,
+    /// The lengths of both codes, of which the first has so many
+    Codes(usize),
+    /// A literal or a length
+    Symbol,
+    /// The symbol of a distance
+    Distance,
+    /// A match that reaches back beyond the start
+    Far,
+}
+
+/// The window that a decoder begins with, which is enough for a small stream and soon cleared
+pub const SMALL: usize = 1 << 13;
+/// What it becomes when that is full, before it is `WINDOW`
+pub const NEXT: usize = 1 << 15;
+/// Five times as far as a match can reach, so that what is kept moves to the start only once for 128 KiB of output
+pub const WINDOW: usize = 5 << 15;
+/// How much output there is to be before it is handed out, which is while the caches still have it
+pub const PART: usize = 1 << 14;
+/// The longest match
+pub const MOST: usize = 258;
+#[derive(Clone, Copy)]
+pub enum Flow {
+    Go,
+    /// It needs more input.
+    Short,
+    /// It needs room in the window.
+    Full,
+    /// It is `Done` or `Bad`.
+    Stop,
+}
+
+pub struct State {
+    pub bits: Bits,
+    pub mode: Mode,
+    /// Whether this is the last block
+    pub last: bool,
+    /// The block's codes. Until its header is read, the second is the code length code.
+    pub tables: Tables,
+    /// The lengths of the code length code, in the order of the header
+    pub given: [u8; 19],
+    pub lengths: [u8; 316],
+    /// How much of the window is written
+    pub end: usize,
+    /// How much of the window has been handed out
+    pub sent: usize,
+    /// If it is `Bad`, why
+    pub fault: Fault,
+}
+
+impl State {
+    pub fn step(&mut self, window: &mut [u8], input: &[u8], at: &mut usize) -> Flow
+    {
+        match self.mode {
+            Mode::Head => self.head(window, input, at),
+            Mode::StoredLen => {
+                let Some(len) = self.bits.number(16, input, at) else { return Flow::Short };
+                self.mode = Mode::StoredCheck(len);
+                return Flow::Go;
+            }
+            Mode::StoredCheck(len) => {
+                let Some(check) = self.bits.number(16, input, at) else { return Flow::Short };
+                self.fault = Fault::Stored;
+                self.mode = if len + check == 0xffff { Mode::Raw(len) } else { Mode::Bad };
+                return Flow::Go;
+            }
+            Mode::Raw(left) => self.raw(window, left, input, at),
+            Mode::Counts => {
+                let Some(counts) = self.bits.number(14, input, at) else { return Flow::Short };
+                let literals = counts % 32 + 257;
+                let distances = counts / 32 % 32 + 1;
+                self.mode = if literals <= 286 && distances <= 30 {
+                    Mode::Triples(literals, literals + distances, 0, counts / 1024 + 4)
+                } else {
+                    self.fault = Fault::Counts;
+                    Mode::Bad
+                };
+                return Flow::Go;
+            }
+            Mode::Triples(literals, total, got, count) => {
+                let Some(length) = self.bits.number(3, input, at) else { return Flow::Short };
+                self.given[got] = length as u8;
+                self.fault = Fault::First(count);
+                self.mode = if got + 1 < count {
+                    Mode::Triples(literals, total, got + 1, count)
+                } else if self.set_first(count) {
+                    Mode::Runs(literals, total, 0)
+                } else {
+                    Mode::Bad
+                };
+                return Flow::Go;
+            }
+            Mode::Runs(literals, total, filled) => {
+                match self.bits.symbol(&self.tables.back.code, input, at) {
+                    Found::Symbol(symbol) => self.mode = Mode::RunExtra(literals, total, filled, symbol),
+                    Found::Short => return Flow::Short,
+                    Found::Nothing => {
+                        self.fault = Fault::Run;
+                        self.mode = Mode::Bad;
+                        return Flow::Stop;
+                    }
+                }
+                return Flow::Go;
+            }
+            Mode::RunExtra(literals, total, filled, symbol) => {
+                self.repeat(window, literals, total, filled, symbol, input, at)
+            }
+            Mode::Symbol => self.symbol(window, input, at),
+            Mode::LenExtra(symbol) => {
+                let Some(extra) = self.bits.number(length_extra(symbol), input, at) else {
+                    return Flow::Short
+                };
+                self.mode = Mode::Dist(length_base(symbol) + extra);
+                return Flow::Go;
+            }
+            Mode::Dist(len) => {
+                match self.bits.symbol(&self.tables.back.code, input, at) {
+                    Found::Symbol(symbol) => {
+                        self.fault = Fault::Distance;
+                        self.mode = if symbol < 30 { Mode::DistExtra(len, symbol) } else { Mode::Bad };
+                    }
+                    Found::Short => return Flow::Short,
+                    Found::Nothing => {
+                        self.fault = Fault::Distance;
+                        self.mode = Mode::Bad;
+                        return Flow::Stop;
+                    }
+                }
+                return Flow::Go;
+            }
+            Mode::DistExtra(len, symbol) => {
+                let Some(extra) = self.bits.number(distance_extra(symbol), input, at) else {
+                    return Flow::Short
+                };
+                let distance = distance_base(symbol) + extra;
+                self.mode = if distance <= self.end {
+                    self.end = copy_exact(window, self.end, len, distance);
+                    Mode::Symbol
+                } else {
+                    self.fault = Fault::Far;
+                    Mode::Bad
+                };
+                return Flow::Go;
+            }
+            Mode::Done | Mode::Bad => Flow::Stop,
+        }
+    }
+
+    /// Takes many steps at once, if it can.
+    pub fn bursts(&mut self, window: &mut [u8], part: usize, input: &[u8], at: &mut usize)
+    {
+        self.burst_header(window, input, at);
+        self.burst(window, part, input, at);
+        self.burst_lengths(window, input, at);
+    }
+
+    /// The place in the input, for `symbols` and `header`. These count from the input's start, so the bits that are
+    /// left must be those of the byte before `at`. After a cut they may be of an earlier input.
+    fn here(&self, input: &[u8], at: usize) -> Option<crate::twin::common::Bits>
+    {
+        let Bits { word, count } = self.bits;
+        if count >= 8 || count > 0 && (at == 0 || word != input[at - 1] as u64 >> (8 - count)) {
+            return None;
+        }
+        Some(crate::twin::common::Bits { word, count: count as u64, next: at })
+    }
+
+    /// Takes literals and whole matches for as long as eight bytes of the input are left, or until there are `part`
+    /// bytes to hand out. `step` can do all this too.
+    fn burst(&mut self, window: &mut [u8], part: usize, input: &[u8], at: &mut usize)
+    {
+        let Mode::Symbol = self.mode else { return };
+        let Some(bits) = self.here(input, *at) else { return };
+        let room = window.len().min(self.sent.saturating_add(part).saturating_add(SLACK));
+        if room < self.end {
+            return;
+        }
+        let (bits, end) = symbols(&self.tables, input, bits, window.split_at_mut(room).0, self.end);
+        self.end = end;
+        // The whole bytes that are left go back.
+        let left = bits.count as usize;
+        self.bits = Bits { word: split(bits.word, left % 8).0, count: left % 8 };
+        *at = bits.next - left / 8;
+    }
+
+    /// Takes the header of a block's codes, if the input has it and eight bytes more. `step` can do this too.
+    fn burst_header(&mut self, window: &[u8], input: &[u8], at: &mut usize)
+    {
+        let Mode::Counts = self.mode else { return };
+        let Some(bits) = self.here(input, *at) else { return };
+        // Much input or output is a sign of a long block, which repays larger tables.
+        self.tables.grow(self.end.max(input.len() - *at));
+        let Some(bits) = header(input, bits, &mut self.tables) else { return };
+        self.mode = Mode::Symbol;
+        let left = bits.count as usize;
+        self.bits = Bits { word: split(bits.word, left % 8).0, count: left % 8 };
+        *at = bits.next - left / 8;
+    }
+
+    /// Takes the lengths of codes that stand for themselves, for as long as eight bytes of the input are left, but not the
+    /// last one. `step` can do all this too.
+    fn burst_lengths(&mut self, window: &[u8], input: &[u8], at: &mut usize)
+    {
+        let Mode::Runs(literals, total, mut filled) = self.mode else { return };
+        let (mut word, mut left) = (self.bits.word, self.bits.count);
+        if left >= 8 {
+            return;
+        }
+        'lengths: while filled + 1 < total {
+            if left < 15 {
+                let Some((next, _)) = input.split_at(*at).1.split_first_chunk::<8>() else { break };
+                word |= u64::from_le_bytes(*next) << left;
+                *at += (63 - left) / 8;
+                left = 56 + left % 8;
+            }
+            let (symbol, length) = self.tables.back.code.find(word);
+            if length == 0 || symbol >= 16 {
+                break;
+            }
+            self.lengths[filled] = symbol as u8;
+            filled += 1;
+            word >>= length;
+            left -= length;
+        }
+        self.mode = Mode::Runs(literals, total, filled);
+        self.bits = Bits { word: split(word, left % 8).0, count: left % 8 };
+        *at -= left / 8;
+    }
+
+    /// What follows the end of a block
+    fn next_block(&self) -> Mode
+    {
+        if self.last { Mode::Done } else { Mode::Head }
+    }
+
+    fn head(&mut self, window: &mut [u8], input: &[u8], at: &mut usize) -> Flow
+    {
+        let Some(head) = self.bits.number(3, input, at) else { return Flow::Short };
+        self.last = head % 2 == 1;
+        self.mode = match head / 2 {
+            0 => {
+                // The rest of the byte is skipped.
+                self.bits = Bits { word: 0, count: 0 };
+                Mode::StoredLen
+            }
+            1 => {
+                self.tables.set_fixed();
+                Mode::Symbol
+            }
+            2 => Mode::Counts,
+            _ => {
+                self.fault = Fault::Block;
+                Mode::Bad
+            }
+        };
+        Flow::Go
+    }
+
+    fn raw(&mut self, window: &mut [u8], left: usize, input: &[u8], at: &mut usize) -> Flow
+    {
+        if left == 0 {
+            self.mode = self.next_block();
+            return Flow::Go;
+        }
+        if *at == input.len() {
+            return Flow::Short;
+        }
+        if self.end == window.len() {
+            return Flow::Full;
+        }
+        let n = left.min(input.len() - *at).min(window.len() - self.end).min(PART);
+        put(window, self.end, input.split_at(*at).1.split_at(n).0);
+        *at += n;
+        self.end += n;
+        self.mode = Mode::Raw(left - n);
+        Flow::Go
+    }
+
+    fn symbol(&mut self, window: &mut [u8], input: &[u8], at: &mut usize) -> Flow
+    {
+        if window.len() - self.end < MOST {
+            return Flow::Full;
+        }
+        match self.bits.symbol(&self.tables.main.code, input, at) {
+            Found::Symbol(symbol) => {
+                if symbol < 256 {
+                    window[self.end] = symbol as u8;
+                    self.end += 1;
+                } else if symbol == 256 {
+                    self.mode = self.next_block();
+                } else if symbol < 286 {
+                    self.mode = Mode::LenExtra(symbol - 257);
+                } else {
+                    self.fault = Fault::Symbol;
+                    self.mode = Mode::Bad;
+                }
+            }
+            Found::Short => return Flow::Short,
+            Found::Nothing => {
+                self.fault = Fault::Symbol;
+                self.mode = Mode::Bad;
+                return Flow::Stop;
+            }
+        }
+        Flow::Go
+    }
+
+    /// Makes the code length code, and says whether it is complete. It takes the place of the distances' code.
+    fn set_first(&mut self, count: usize) -> bool
+    {
+        let mut first = [0; 19];
+        let mut i = 0;
+        while i < count {
+            first[order(i)] = self.given[i];
+            i += 1;
+        }
+        self.tables.back.code.set(&first);
+        self.tables.back.code.is_whole()
+    }
+
+    /// Writes the lengths that a code length symbol stands for.
+    fn repeat(
+        &mut self,
+        window: &[u8],
+        literals: usize,
+        total: usize,
+        filled: usize,
+        symbol: usize,
+        input: &[u8],
+        at: &mut usize,
+    ) -> Flow
+    {
+        let (least, bits) = match symbol {
+            0..=15 => (1, 0),
+            16 => (3, 2),
+            17 => (3, 3),
+            _ => (11, 7),
+        };
+        let Some(extra) = self.bits.number(bits, input, at) else { return Flow::Short };
+        let n = least + extra;
+        if symbol == 16 && filled == 0 || n > total - filled {
+            self.fault = Fault::Run;
+            self.mode = Mode::Bad;
+            return Flow::Go;
+        }
+        let length = if symbol < 16 {
+            symbol as u8
+        } else if symbol == 16 {
+            self.lengths[filled - 1]
+        } else {
+            0
+        };
+        let mut i = filled;
+        while i < filled + n {
+            self.lengths[i] = length;
+            i += 1;
+        }
+        self.fault = Fault::Codes(literals);
+        self.mode = if filled + n < total {
+            Mode::Runs(literals, total, filled + n)
+        } else if self.set_codes(literals, total) {
+            Mode::Symbol
+        } else {
+            Mode::Bad
+        };
+        Flow::Go
+    }
+
+    /// Makes both codes of a block, and says whether they will do.
+    fn set_codes(&mut self, literals: usize, total: usize) -> bool
+    {
+        let (main, back) = self.lengths.split_at(total).0.split_at(literals);
+        // The end of the block comes once, so the length of its code tells how large a table the block repays.
+        self.tables.set(main, back, (main[256] as usize).saturating_sub(1))
+    }
+}

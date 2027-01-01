@@ -1,9 +1,9 @@
 //! Fixed workloads over rattle_flate2. Each prints a line: name, iterations, nanoseconds in all, checksum.
 //! The checksum depends on every result, so two compilers that agree on it agree on them all.
 
-use rattle_flate2::Compression;
 use rattle_flate2::read::GzDecoder;
-use rattle_flate2::write::{GzEncoder, MultiGzDecoder};
+use rattle_flate2::write::{DeflateEncoder, GzEncoder, MultiGzDecoder, ZlibDecoder, ZlibEncoder};
+use rattle_flate2::{Compression, Crc};
 use std::io::{Read, Write};
 use std::time::Instant;
 
@@ -125,6 +125,46 @@ fn bench_gzip(text: &[u8], iterations: usize) {
     report("inflate_read_xml_16m", iterations, start, &checksum);
 }
 
+/// Each level's streams, byte for byte, for texts of many kinds and sizes. The library has two forms, the proved one that
+/// Rattle builds and its twin for cargo, and these lines say whether they write the same.
+fn streams(text: &[u8]) {
+    let mut rng = Rng(7);
+    let random: Vec<u8> = (0..300_000).map(|_| rng.below(256) as u8).collect();
+    let few: Vec<u8> = (0..300_000).map(|_| rng.below(3) as u8 * 80).collect();
+    let words: Vec<u8> = (0..200_000u32).flat_map(|i| (i.wrapping_mul(i) >> 5).to_le_bytes()).collect();
+    let runs: Vec<u8> = (0..300_000).map(|i| (i / 5_000 * 7) as u8).collect();
+    for level in 0..11 {
+        let mut checksum = Checksum::new();
+        let start = Instant::now();
+        let mut count = 0;
+        for kind in [&text[..1 << 20], &random, &few, &words, &runs] {
+            for size in [0, 1, 3, 20, 300, 5_000, 32_768, 70_000, kind.len()] {
+                let part = &kind[..size];
+                let mut zlib = ZlibEncoder::new(Vec::new(), Compression::new(level));
+                let mut raw = DeflateEncoder::new(Vec::new(), Compression::new(level));
+                for piece in part.chunks(1 + size / 3) {
+                    zlib.write_all(piece).unwrap();
+                    zlib.flush().unwrap();
+                    raw.write_all(piece).unwrap();
+                }
+                let (zlib, raw) = (zlib.finish().unwrap(), raw.finish().unwrap());
+                checksum.add_bytes(&zlib);
+                checksum.add_bytes(&raw);
+                let mut back = ZlibDecoder::new(Vec::new());
+                back.write_all(&zlib).unwrap();
+                assert!(back.finish().unwrap() == part);
+                let mut crc = Crc::new();
+                crc.update(part);
+                checksum.add(crc.sum() as u64);
+                count += 1;
+            }
+        }
+        report(format!("streams_level_{}", level).as_str(), count, start, &checksum);
+    }
+}
+
 fn main() {
-    bench_gzip(markup(TEXT_SIZE).as_bytes(), 1);
+    let text = markup(TEXT_SIZE);
+    bench_gzip(text.as_bytes(), 1);
+    streams(text.as_bytes());
 }

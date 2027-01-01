@@ -1,0 +1,79 @@
+// Made by twin/make.py from a proved .rt file, which is the one to edit. Nothing is proved of this copy.
+// From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+//! Adler-32 as RFC 1950 has it, over bytes that come in parts.
+//!
+//! In contracts an `Adler32` is its two sums. `specs.run` gives the sums after some bytes.
+
+const BASE: u32 = 65521;
+
+#[derive(Clone, Copy)]
+pub struct Adler32 {
+    low: u32,
+    high: u32,
+}
+
+impl Adler32 {
+    pub fn new() -> Adler32
+    {
+        Adler32 { low: 1, high: 0 }
+    }
+
+    pub fn update(&mut self, bytes: &[u8])
+    {
+        let (mut low, mut high) = (self.low, self.high);
+        let mut rest = bytes;
+        'parts: while rest.len() >= 8 {
+            let (part, next) = rest.split_at(rest.len().min(PART) / 8 * 8);
+            (low, high) = rows(low, high, part);
+            rest = next;
+        }
+        'bytes: for &byte in rest {
+            low = (low + byte as u32) % BASE;
+            high = (high + low) % BASE;
+        }
+        self.low = low;
+        self.high = high;
+    }
+
+    /// The checksum of all the bytes so far
+    pub fn value(self) -> u32
+    {
+        self.high * 65536 + self.low
+    }
+}
+
+/// So many bytes at once that no sum of `rows` overflows
+const PART: usize = 1 << 12;
+
+/// The two sums after these bytes too, taken as 8 rows. Rattle's `adler2` does it so too.
+///
+/// A byte counts once in `high` for each byte from it on: so many times as its row has places, for each row after its
+/// own, and once for each place from its own on.
+fn rows(low: u32, high: u32, bytes: &[u8]) -> (u32, u32)
+{
+    let width = bytes.len() / 8;
+    // Of the columns so far, the sum, the sum with each byte once for each row after it, and the sum with each byte
+    // once for each place from its own on
+    let mut all = 0;
+    let mut above = 0;
+    let mut left = 0;
+    let mut i = 0;
+    'columns: while i < width {
+        let s0 = bytes[i] as u32;
+        let s1 = s0 + bytes[width + i] as u32;
+        let s2 = s1 + bytes[2 * width + i] as u32;
+        let s3 = s2 + bytes[3 * width + i] as u32;
+        let s4 = s3 + bytes[4 * width + i] as u32;
+        let s5 = s4 + bytes[5 * width + i] as u32;
+        let s6 = s5 + bytes[6 * width + i] as u32;
+        let s7 = s6 + bytes[7 * width + i] as u32;
+        all += s7;
+        above += s0 + s1 + s2 + s3 + s4 + s5 + s6;
+        left += s7 * (width - i) as u32;
+        i += 1;
+    }
+    let second = width as u32 * above + left;
+    let low_sum = low as u64 + all as u64;
+    let high_sum = high as u64 + low as u64 * bytes.len() as u64 + second as u64;
+    ((low_sum % BASE as u64) as u32, (high_sum % BASE as u64) as u32)
+}

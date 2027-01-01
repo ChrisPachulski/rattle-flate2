@@ -1,0 +1,58 @@
+-- What one call of an encoder gives, if its output has room for the most that there can be.
+-- After proofs/Calls.antt of zstream-rt's examples/zcat/encoding (Apache-2.0).
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.flate2_zencode.specs use
+    Ask, Decodes, Feeds, Progress, Stands, Status, Wrapped, around, begin, begins, most, never_more
+from Rattle.flate2_zencode.types use Format
+from native.List use length, length-append, length-take, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub take_all : (n : ℕ) (xs : List ℕ) → n ≡ length xs → take n xs ≡ xs
+take_all n xs is = ap (λ m. take m xs) is ∙ all xs where
+  all : (xs : List ℕ) → take (length xs) xs ≡ xs
+  all [] = refl
+  all (x ∷ xs) = ap (x ∷◌) (all xs)
+
+mod _ (format : Format) (new : Wrapped) (input out : List ℕ) (p : Progress)
+    (feeds : Feeds (begin format) new input out Ask.End p)
+    (room : most (length input) 0 + around (begin format) < length out) where
+
+  -- With `out` full, the bound says that it was too short.
+  not_full : p.status ≡ Status.NeedOutput → ⊥
+  not_full is =
+      let bound = never_more new (take p.read input) (take p.wrote out) 0
+        (rw is at (feeds.keeps [] [] 0 (begins format))) in
+      let same : around new ≡ around (begin format) =
+        ap₂ (λ f head. around (record {
+              format = f;
+              body = new.body;
+              sums = new.sums;
+              head = head;
+              due = new.due;
+              is_over = new.is_over;
+            })) feeds.format feeds.head in
+      omega (bound, same, room, feeds.read, (rw is at feeds.stops).0, length-take p.read input, length-take p.wrote out)
+
+  pub is_done : p.status ≡ Status.Done
+  is_done = go p.status refl where
+    go : (s : Status) → p.status ≡ s → p.status ≡ Status.Done
+    go Status.Done is = is
+    go Status.NeedOutput is = absurd (not_full is)
+    go Status.NeedInput is = absurd (let s = rw is at feeds.stops in grind_qf)
+    go Status.Flushed is = absurd (let s = rw is at feeds.stops in grind_qf)
+
+  pub decodes : Decodes format input (take p.wrote out)
+  decodes =
+      let is = is_done in
+      let all : p.read ≡ length input =
+        elim (rw is at feeds.stops).0 [ | inl now ↦ now.1 | inr before ↦ absurd grind_qf ] in
+      subst (λ f. Decodes f input (take p.wrote out)) feeds.format
+        (subst (λ taken. Decodes new.format taken (take p.wrote out)) (take_all p.read input all)
+          ((rw is at feeds.tells) _ _ 0 (rw is at (feeds.keeps [] [] 0 (begins format)))))
+
+pub little : (format : Format) → around (begin format) ≤ 18
+little Format.Gzip = omega
+little Format.Zlib = omega

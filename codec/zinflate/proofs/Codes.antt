@@ -1,0 +1,93 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+-- Making the codes of a block from their lengths
+from RattleGenerated.Prelude use ThisTarget
+mod Codes ⦃this_target : ThisTarget⦄ where
+
+from Rattle.flate2_zinflate.crate.needs use
+    decode-impl-State-set_first-loop-i-init-goal, decode-impl-State-set_first-loop-i-preserved-goal,
+    decode-impl-State-set_first-is_whole-requires-goal, decode-impl-State-set_first-returns-clause-rest-goal,
+    decode-impl-State-set_first-returns-clause-whole-goal, decode-impl-State-set_first-returns-clause-code-goal,
+    decode-impl-State-set_first-set-requires-clause-short-goal,
+    decode-impl-State-set_codes-set-requires-clause-short-goal, decode-impl-State-set_codes-returns-clause-does-goal,
+    decode-impl-State-set_codes-returns-clause-codes-goal
+from native.List use get_or-take
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.format.specs.Deflate use length_code
+from Rattle.format.specs.Tables use length_code_order
+from Rattle.lemmas.specs.Base use
+    Bool, List, [], ap, drop, get_or, length, length-take, refl, set, subst, sym, take, take_more, true, ◌++◌, ◌&&◌,
+    ◌∙◌, ◌∷◌, ◌≡◌
+from Rattle.lemmas.specs.Chained.Huffman use whole
+from Rattle.lemmas.specs.Header use length_code-nil, length_code-snoc
+from Rattle.lemmas.specs.HeaderLaws use All-drop, All-get_or, All-replicate, All-set, All-take
+from Rattle.lemmas.specs.Ops use read
+from Rattle.flate2_zinflate.specs.Making use whole_room
+
+pub decode-impl-State-set_first-loop-i-init {𝓁} : decode-impl-State-set_first-loop-i-init-goal {𝓁}
+decode-impl-State-set_first-loop-i-init known = (omega, sym length_code-nil, All-replicate 15 19 0 omega)
+
+pub decode-impl-State-set_first-loop-i-preserved {𝓁} : decode-impl-State-set_first-loop-i-preserved-goal {𝓁}
+decode-impl-State-set_first-loop-i-preserved known =
+    let was = known.loop-i.invariant in
+    let given = known.args.self.old.given in
+    let i = known.loop-i.i in
+    let got = read given i known.element-self-given.value known.element-self-given.is in
+    let more : take (i + 1) given ≡ take i given ++ [ known.element-self-given.value ] =
+      take_more given i 0 got.0 ∙ λ j. take i given ++ [ got.1 j ] in
+    let long : length (take i given) ≡ i = omega (length-take i given, got.0) in
+    let short : known.element-self-given.value ≤ 15 =
+      omega (All-get_or 7 (take known.args.count given) known.requires.short i,
+        get_or-take known.args.count given i 0 known.loop-i-test.is, got.1) in
+    (omega,
+      (λ j. set (was.1 j) (known.order.ensures.value j) known.element-self-given.value)
+        ∙ (λ j. set (length_code (take i given)) (get_or length_code_order (sym long j) 0) known.element-self-given.value)
+        ∙ sym (length_code-snoc (take i given) known.element-self-given.value (omega (long, got.0, known.args.count)))
+        ∙ ap length_code (sym more ∙ ap (λ n. take n given) (sym known.i.is)),
+      All-set 15 known.loop-i.first known.order.result known.element-self-given.value was.2 short)
+
+pub decode-impl-State-set_first-set-requires-clause-short {𝓁} : decode-impl-State-set_first-set-requires-clause-short-goal {𝓁}
+decode-impl-State-set_first-set-requires-clause-short known = known.loop-i.invariant.2
+
+pub decode-impl-State-set_first-is_whole-requires {𝓁} : decode-impl-State-set_first-is_whole-requires-goal {𝓁}
+decode-impl-State-set_first-is_whole-requires known = known.set.ensures.measured
+
+pub decode-impl-State-set_first-returns-clause-rest {𝓁} : decode-impl-State-set_first-returns-clause-rest-goal {𝓁}
+decode-impl-State-set_first-returns-clause-rest known =
+    rw known.end-self (record {
+      bits = refl; mode = refl; last = refl; given = refl; lengths = refl; ends = (refl, refl);
+    })
+
+all_given : {i n : ℕ} (xs : List ℕ) → i ≤ n → n ≤ i → length_code (take i xs) ≡ length_code (take n xs)
+all_given xs a b = ap (λ k. length_code (take k xs)) (omega (a, b))
+
+pub decode-impl-State-set_first-returns-clause-whole {𝓁} : decode-impl-State-set_first-returns-clause-whole-goal {𝓁}
+decode-impl-State-set_first-returns-clause-whole known =
+    known.is_whole.ensures.value
+    ∙ ap whole (known.set.ensures.lengths ∙ known.loop-i.invariant.1
+      ∙ all_given known.args.self.old.given known.loop-i.invariant.0 known.loop-i-test.is)
+
+pub decode-impl-State-set_first-returns-clause-code {𝓁} : decode-impl-State-set_first-returns-clause-code-goal {𝓁}
+decode-impl-State-set_first-returns-clause-code known =
+    λ yes.
+      let is = known.loop-i.invariant.1
+        ∙ all_given known.args.self.old.given known.loop-i.invariant.0 known.loop-i-test.is in
+      rw known.end-self
+        (known.set.ensures.canonical (whole_room known.loop-i.first
+            (ap whole (sym known.set.ensures.lengths) ∙ sym known.is_whole.ensures.value ∙ yes)),
+          known.set.ensures.lengths ∙ is)
+
+pub decode-impl-State-set_codes-set-requires-clause-short {𝓁} : decode-impl-State-set_codes-set-requires-clause-short-goal {𝓁}
+decode-impl-State-set_codes-set-requires-clause-short known =
+    rw (known.split_at-main.ensures.front, known.split_at-main.ensures.rest, known.split_at.ensures.front)
+      (All-take 15 _ _ known.requires.short, All-drop 15 _ _ known.requires.short)
+
+pub decode-impl-State-set_codes-returns-clause-does {𝓁} : decode-impl-State-set_codes-returns-clause-does-goal {𝓁}
+decode-impl-State-set_codes-returns-clause-does known =
+    rw (← known.split_at.ensures.front, ← known.split_at-main.ensures.front, ← known.split_at-main.ensures.rest)
+      known.set.ensures.allowed
+
+pub decode-impl-State-set_codes-returns-clause-codes {𝓁} : decode-impl-State-set_codes-returns-clause-codes-goal {𝓁}
+decode-impl-State-set_codes-returns-clause-codes known = λ yes.
+    rw (known.end-self, ← known.split_at.ensures.front, ← known.split_at-main.ensures.front,
+        ← known.split_at-main.ensures.rest)
+      (known.set.ensures.ready yes)

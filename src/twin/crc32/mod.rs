@@ -1,0 +1,301 @@
+// Made by twin/make.py from a proved .rt file, which is the one to edit. Nothing is proved of this copy.
+// From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names, from_value.
+//! CRC-32 as RFC 1952 has it, over bytes that come in parts.
+//!
+//! In contracts a `Crc32` is its register, a number. `specs.run` gives the register after some bytes.
+
+use crate::twin::shim::Zeroed;
+use crate::twin::bytes::put;
+use crate::twin::shim::Simd;
+
+pub struct Crc32 {
+    state: State,
+}
+
+struct State {
+    /// What it is while `end` is 0
+    register: u32,
+    /// The sums of `wide` for the first `end` bytes, of which the last `WIDE` stand for a register
+    sums: Vec<u8>,
+    end: usize,
+}
+
+impl Crc32 {
+    pub fn new() -> Crc32
+    {
+        Crc32 { state: State { register: 0xffff_ffff, sums: Vec::new(), end: 0 } }
+    }
+
+    /// One that goes on after bytes whose CRC is `value`
+    pub fn from_value(value: u32) -> Crc32
+    {
+        Crc32 { state: State { register: value ^ 0xffff_ffff, sums: Vec::new(), end: 0 } }
+    }
+
+    pub fn update(&mut self, bytes: &[u8])
+    {
+        self.state.update(bytes);
+    }
+
+    /// The CRC of all the bytes so far. It is worked out once, and the next call has it at hand.
+    pub fn value(&mut self) -> u32
+    {
+        self.state.settle();
+        self.state.register ^ 0xffff_ffff
+    }
+}
+
+/// How many of the last sums stand for a register, in whole vectors
+const WIDE: usize = 4032;
+const ROOM: usize = WIDE + 16384;
+/// From so many bytes at once on, it is worth keeping sums from one call to the next.
+const LONG: usize = 1 << 15;
+
+impl State {
+    fn update(&mut self, bytes: &[u8])
+    {
+        if self.end == 0 {
+            if bytes.len() < LONG {
+                self.register = short(self.register, bytes);
+                return;
+            }
+            let mut sums = Vec::zeroed(ROOM);
+            // As if the register came from a word after nothing but zeros
+            put(&mut sums, WIDE - 4, &unshift(self.register).to_le_bytes());
+            self.sums = sums;
+            self.end = WIDE;
+        }
+        let mut rest = bytes;
+        'parts: while rest.len() >= 32 {
+            self.slide();
+            let size = rest.len().min(ROOM - self.end) / 32 * 32;
+            add(rest, &mut self.sums, self.end, size);
+            self.end += size;
+            rest = rest.split_at(size).1;
+        }
+        if rest.is_empty() {
+            return;
+        }
+        self.slide();
+        let mut lane = [0; 32];
+        put(&mut lane, 0, rest);
+        add(&lane, &mut self.sums, self.end, 32);
+        self.end += rest.len();
+    }
+
+    /// Makes room for a vector.
+    fn slide(&mut self)
+    {
+        if ROOM - self.end < 32 {
+            self.sums.copy_within(self.end - WIDE..self.end, 0);
+            self.end = WIDE;
+        }
+    }
+
+    /// Goes back to a register.
+    fn settle(&mut self)
+    {
+        if self.end == 0 {
+            return;
+        }
+        let sums = self.sums.split_at(self.end - WIDE).1.split_at(WIDE).0;
+        // The bytes that have these last sums after nothing but zeros
+        let mut last = [0; 2 * WIDE];
+        put(&mut last, WIDE, sums);
+        let mut plain = [0; WIDE];
+        let mut at = 0;
+        'last: while at < WIDE {
+            let sum = widely(sums, &last, at, WIDE);
+            put(&mut plain, at, &sum.to_array());
+            at += 32;
+        }
+        self.register = short(0, &plain);
+        self.end = 0;
+    }
+}
+
+/// Makes the sums of the first `size` bytes, from `start` on.
+#[inline(never)]
+fn add(bytes: &[u8], sums: &mut [u8], start: usize, size: usize)
+{
+    let mut at = 0;
+    'sums: while at < size {
+        let sum = widely(bytes, sums, at, start);
+        put(sums, start + at, &sum.to_array());
+        at += 32;
+    }
+}
+
+/// The 32 bytes from `at` on, with what the sums before them add to them. Their own sums begin at `start`.
+///
+/// These distances are from x^32144 + x^16728 + x^14696 + 1, a multiple of the polynomial.
+#[inline(always)]
+fn widely(bytes: &[u8], sums: &[u8], at: usize, start: usize) -> Simd<u8, 32>
+{
+    lanes(bytes, at)
+        ^ lanes(sums, start + at - 1927)
+        ^ lanes(sums, start + at - 2181)
+        ^ lanes(sums, start + at - 4018)
+}
+
+/// The register after these bytes too
+fn short(register: u32, bytes: &[u8]) -> u32
+{
+    let (register, rest) = if bytes.len() >= LEAST { fold(register, bytes) } else { (register, bytes) };
+    by_tables(register, rest)
+}
+
+// Where a multiple of the polynomial has its bits, as RFC 1952 orders them: x^4800 + x^2480 + x^1872 + x^1424 + 1.
+// So a byte may go, if it is added to the bytes this far after it.
+const NEAR: usize = 290;
+const NEXT: usize = 366;
+const THIRD: usize = 422;
+const FAR: usize = 600;
+
+/// `FAR` in whole vectors
+const REACH: usize = 608;
+const BLOCK: usize = 4096;
+/// Fewer bytes than this are faster by tables.
+const LEAST: usize = 2048;
+
+/// Takes most of the bytes with no tables, and gives the register and the bytes that are left.
+///
+/// Each byte is added to four later ones and is then nothing, so only the sums of the last `FAR` matter.
+#[inline(never)]
+fn fold(register: u32, bytes: &[u8]) -> (u32, &[u8])
+{
+    let mut sums = [0; REACH + BLOCK];
+    // As if the register came from a word after nothing but zeros
+    put(&mut sums, REACH - 4, &unshift(register).to_le_bytes());
+    let mut rest = bytes;
+    'blocks: while rest.len() >= 32 {
+        let size = rest.len().min(BLOCK) / 32 * 32;
+        let mut at = 0;
+        'sums: while at < size {
+            let sum = added(rest, &sums, at);
+            put(&mut sums, REACH + at, &sum.to_array());
+            at += 32;
+        }
+        sums.copy_within(size..size + REACH, 0);
+        rest = rest.split_at(size).1;
+    }
+    // The bytes that have these last sums after nothing but zeros
+    let mut last = [0; 2 * REACH];
+    put(&mut last, REACH, sums.split_at(REACH).0);
+    let mut plain = [0; REACH];
+    let mut at = 0;
+    'last: while at < REACH {
+        let sum = added(&sums, &last, at);
+        put(&mut plain, at, &sum.to_array());
+        at += 32;
+    }
+    (by_tables(0, &plain), rest)
+}
+
+/// The 32 bytes from `at` on, with what the sums before them add to them. `sums` begins `REACH` earlier.
+#[inline(always)]
+fn added(bytes: &[u8], sums: &[u8], at: usize) -> Simd<u8, 32>
+{
+    lanes(bytes, at)
+        ^ lanes(sums, at + (REACH - NEAR))
+        ^ lanes(sums, at + (REACH - NEXT))
+        ^ lanes(sums, at + (REACH - THIRD))
+        ^ lanes(sums, at + (REACH - FAR))
+}
+
+#[inline(always)]
+fn lanes(bytes: &[u8], at: usize) -> Simd<u8, 32>
+{
+    Simd::from_slice(bytes.split_at(at).1)
+}
+
+/// What is `register` after 32 shifts
+fn unshift(register: u32) -> u32
+{
+    let mut before = register;
+    let mut i: usize = 0;
+    'bits: while i < 32 {
+        before = if before >> 31 == 1 { (before ^ 0xedb8_8320) * 2 + 1 } else { before * 2 };
+        i += 1;
+    }
+    before
+}
+
+/// The register after these bytes too
+fn by_tables(start: u32, bytes: &[u8]) -> u32
+{
+    let mut register = start;
+    let mut rest = bytes;
+    if let Some((a, b, c, d)) = four_words(rest) {
+        // Each of four words goes on by itself, 32 bytes at a time, so that none waits for another.
+        let (mut a, mut b, mut c, mut d) = (a ^ register as u64, b, c, d);
+        rest = rest.split_at(32).1;
+        'blocks: loop {
+            let Some((e, f, g, h)) = four_words(rest) else { break };
+            a = e ^ shift_word(a, 24) as u64;
+            b = f ^ shift_word(b, 24) as u64;
+            c = g ^ shift_word(c, 24) as u64;
+            d = h ^ shift_word(d, 24) as u64;
+            rest = rest.split_at(32).1;
+        }
+        b ^= shift_word(a, 0) as u64;
+        c ^= shift_word(b, 0) as u64;
+        d ^= shift_word(c, 0) as u64;
+        register = shift_word(d, 0);
+    }
+    'words: loop {
+        let Some((word, more)) = rest.split_first_chunk::<8>() else { break };
+        register = shift_word(u64::from_le_bytes(*word) ^ register as u64, 0);
+        rest = more;
+    }
+    for &byte in rest {
+        register = register >> 8 ^ TABLES[0][(register % 256) as usize ^ byte as usize];
+    }
+    register
+}
+
+/// `TABLES[n][byte]` is `byte` after `8 * (n + 1)` shifts.
+const TABLES: [[u32; 256]; 32] = {
+    let mut tables = [[0; 256]; 32];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut register = byte as u32;
+        let mut n = 0;
+        while n < 32 {
+            let mut bit = 0;
+            while bit < 8 {
+                register = if register % 2 == 1 { register >> 1 ^ 0xedb8_8320 } else { register >> 1 };
+                bit += 1;
+            }
+            tables[n][byte] = register;
+            n += 1;
+        }
+        byte += 1;
+    }
+    tables
+};
+
+/// The next four words, if there are as many
+#[inline(always)]
+fn four_words(bytes: &[u8]) -> Option<(u64, u64, u64, u64)>
+{
+    let (a, rest) = bytes.split_first_chunk::<8>()?;
+    let (b, rest) = rest.split_first_chunk::<8>()?;
+    let (c, rest) = rest.split_first_chunk::<8>()?;
+    let (d, _) = rest.split_first_chunk::<8>()?;
+    Some((u64::from_le_bytes(*a), u64::from_le_bytes(*b), u64::from_le_bytes(*c), u64::from_le_bytes(*d)))
+}
+
+/// `word` after `64 + 8 * after` shifts, a byte in each table
+#[inline(always)]
+fn shift_word(word: u64, after: usize) -> u32
+{
+    TABLES[after + 7][(word % 256) as usize]
+        ^ TABLES[after + 6][((word >> 8) % 256) as usize]
+        ^ TABLES[after + 5][((word >> 16) % 256) as usize]
+        ^ TABLES[after + 4][((word >> 24) % 256) as usize]
+        ^ TABLES[after + 3][((word >> 32) % 256) as usize]
+        ^ TABLES[after + 2][((word >> 40) % 256) as usize]
+        ^ TABLES[after + 1][((word >> 48) % 256) as usize]
+        ^ TABLES[after][(word >> 56) as usize]
+}

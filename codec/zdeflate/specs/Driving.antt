@@ -1,0 +1,101 @@
+-- That `drive` keeps its promise, for one call of `feed` and for two.
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌≤◌
+from Rattle.flate2_zdeflate.types use stream-Ask as Ask, stream-Progress as Progress, stream-Status as Status
+from Rattle.flate2_zdeflate.specs.State use Drives, Encoder, Feeds, Stands, counted
+from native.List use drop, length, length-append, length-drop, length-take, take, take-add
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+take_both : (n : ℕ) (xs ys : List ℕ) → take (length xs + n) (xs ++ ys) ≡ xs ++ take n ys
+take_both n [] ys = ap (λ m. take m ys) {x = 0 + n} {y = n} omega
+take_both n (x ∷ xs) ys =
+    ap (λ m. take m (x ∷ xs ++ ys)) {x = suc (length xs) + n} {y = suc (length xs + n)} omega
+    ∙ ap (x ∷◌) (take_both n xs ys)
+
+counted_more : (s : Status) (n : ℕ) → (more : ℕ) × (counted s n ≡ n + more)
+counted_more Status.Flushed n = (1, refl)
+counted_more Status.NeedInput n = (0, omega)
+counted_more Status.NeedOutput n = (0, omega)
+counted_more Status.Done n = (0, omega)
+
+mod _ {old new : Encoder} {input out : List ℕ} {ask : Ask} {p : Progress} (feeds : Feeds old new input out ask p) where
+  -- what the status says, without a flush
+  ends : (s : Status) → p.status ≡ s → ask ≡ Ask.End
+      → (s ≡ Status.Flushed → old.begun ≡ Ask.Flush → ⊥)
+      → (p.status ≡ Status.Done) ⊎ (p.status ≡ Status.NeedOutput × p.wrote ≡ length out)
+  ends Status.Done is _ _ = inl is
+  ends Status.NeedOutput is _ _ = inr (is, (rw is at feeds.stops).0)
+  ends Status.NeedInput is end _ = absurd (let s = rw is at feeds.stops in grind_qf)
+  ends Status.Flushed is end none =
+      absurd (elim (rw is at feeds.stops).0 [ | inl now ↦ grind_qf | inr before ↦ none refl before ])
+
+  all : (s : Status) → p.status ≡ s
+      → (s ≡ Status.Flushed → old.begun ≡ Ask.Flush → p.read ≡ length input)
+      → (p.read ≡ length input) ⊎ (p.status ≡ Status.NeedOutput × p.wrote ≡ length out) ⊎ (old.begun ≡ Ask.End)
+  all Status.NeedInput is _ = inl (rw is at feeds.stops).0
+  all Status.NeedOutput is _ = inr (inl (is, (rw is at feeds.stops).0))
+  all Status.Done is _ =
+      elim (rw is at feeds.stops).0 [ | inl now ↦ inl now.1 | inr before ↦ inr (inr before) ]
+  all Status.Flushed is so =
+      elim (rw is at feeds.stops).0 [ | inl now ↦ inl now.1 | inr before ↦ inl (so refl before) ]
+
+  pub once : (p.status ≡ Status.Flushed → (p.read ≡ length input) × (ask ≢ Ask.End)) → Drives old new input out ask p
+  once flushed = record {
+    read = feeds.read;
+    wrote = feeds.wrote;
+    keeps = λ taken given flushes stood.
+        let (more, is) = counted_more p.status flushes in
+        (more, subst (Stands new _ _) is (feeds.keeps taken given flushes stood));
+    all = all p.status refl λ is _. (flushed is).0;
+    ends = λ end. ends p.status refl end λ is _. (flushed is).1 end;
+    tells = feeds.tells;
+  }
+
+mod _ {old mid new : Encoder} {input out₁ out₂ out : List ℕ} {ask : Ask} {p q : Progress}
+    (first : Feeds old mid input out₁ ask p) (flushed : p.status ≡ Status.Flushed)
+    (second : Feeds mid new (drop p.read input) out₂ ask q)
+    (is : out ≡ take p.wrote out₁ ++ out₂) where
+
+  idle : mid.begun ≡ Ask.More
+  idle = (rw flushed at first.stops).1
+
+  long : length (take p.wrote out₁) ≡ p.wrote
+  long = omega (length-take p.wrote out₁, first.wrote)
+
+  sizes : length out ≡ p.wrote + length out₂
+  sizes = ap length is ∙ omega (length-append (take p.wrote out₁) out₂, long)
+
+  left : length (drop p.read input) ≡ length input - p.read
+  left = length-drop p.read input
+
+  wrote_both : take (p.wrote + q.wrote) out ≡ take p.wrote out₁ ++ take q.wrote out₂
+  wrote_both = ap₂ (λ n l. take (n + q.wrote) l) (sym long) is ∙ take_both q.wrote (take p.wrote out₁) out₂
+
+  pub twice : Drives old new input out ask (record { read = p.read + q.read; wrote = p.wrote + q.wrote; status = q.status; })
+  twice = record {
+    read = omega (first.read, second.read, left);
+    wrote = omega (second.wrote, sizes);
+    keeps = λ taken given flushes stood.
+        let middle = rw flushed at (first.keeps taken given flushes stood) in
+        let (more, counts) = counted_more q.status (flushes + 1) in
+        (1 + more,
+          subst (Stands new _ _) (counts ∙ omega)
+            (subst (λ l. Stands new (taken ++ take (p.read + q.read) input) l (counted q.status (flushes + 1)))
+              (append_assoc given (take p.wrote out₁) (take q.wrote out₂) ∙ ap (given ++◌) (sym wrote_both))
+              (subst (λ l. Stands new l ((given ++ take p.wrote out₁) ++ take q.wrote out₂) (counted q.status (flushes + 1)))
+                (append_assoc taken (take p.read input) (take q.read (drop p.read input))
+                  ∙ ap (taken ++◌) (sym (take-add p.read q.read input)))
+                (second.keeps _ _ (flushes + 1) middle))));
+    all = elim (all second q.status refl λ _ before. absurd grind_qf) [
+        | inl now ↦ inl (omega (now, left, first.read))
+        | inr (inl full) ↦ inr (inl (full.0, omega (full.1, sizes)))
+        | inr (inr before) ↦ absurd (grind (idle, before))
+      ];
+    ends = λ end. elim (ends second q.status refl end λ _ before. grind (idle, before)) [
+        | inl done ↦ inl done
+        | inr full ↦ inr (full.0, omega (full.1, sizes))
+      ];
+    tells = second.tells;
+  }

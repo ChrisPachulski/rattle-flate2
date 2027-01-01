@@ -1,0 +1,121 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names, entitles.
+-- What callers get from the contract: how much room is enough, and that `gunzip` and `unzlib` give the bytes back.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.flate2_crc32.specs use ones, run-none
+from Rattle.format.specs.Parser use and_then
+from Rattle.format.specs.Zlib use stream
+use Rattle.flate2_gunzip.specs as gz
+from Rattle.flate2_gunzip.specs.Rest use Answer as Gunzip_answer
+from Rattle.flate2_gunzip.specs.State use Waiting as Gunzip_waits
+from Rattle.lemmas.specs.Base use
+    Bool, List, [], append-nil, ap, false, length, length-append, refl, some, some-injective, sym, true, ◌++◌, ◌∙◌, ◌≡◌
+use Rattle.flate2_unzlib.specs.Flush as zz
+from Rattle.flate2_unzlib.specs.Rest use Answer
+from Rattle.flate2_unzlib.specs.State use Waiting as Unzlib_waits
+use Rattle.flate2_zdeflate.specs.Both as body
+use Rattle.flate2_zdeflate.specs.Moves as moves
+from Rattle.flate2_zdeflate.specs.State use most
+from Rattle.flate2_zencode.specs.Formats use is_entitled, is_head, is_titled
+from Rattle.flate2_zencode.specs.State use
+    CanHold, Decodes, Flushed, NoZero, Stands, Wrapped, added, begin, described, ending, entitled, fresh, with_head
+from Rattle.flate2_zencode.types use Format, Sums
+from Rattle.flate2_zinflate.specs use prepend
+
+abbrev tail : Format → ℕ
+tail Format.Gzip = 8
+tail Format.Zlib = 4
+
+-- the bytes of the header and the trailer, for a new encoder 18 or 6
+abbrev pub around : Wrapped → ℕ
+around e = length e.head + tail e.format
+
+-- Of a new encoder. With `keeps` of each `feed`, this gives `Stands` for any later one.
+pub begins : (format : Format) → Stands (begin format) [] [] 0
+begins Format.Gzip = record {
+  inner = [];
+  stands = moves.begins;
+  head = is_head Format.Gzip;
+  all = refl;
+  sums = ap (λ crc. Sums.Gzip crc 0) (sym (run-none ones));
+  whole = λ is. absurd grind_qf;
+}
+begins Format.Zlib = record {
+  inner = [];
+  stands = moves.begins;
+  head = is_head Format.Zlib;
+  all = refl;
+  sums = refl;
+  whole = λ is. absurd grind_qf;
+}
+
+-- The same after `describe`
+pub describes : (name : List ℕ) (time : ℕ) → NoZero name → Stands (described name time) [] [] 0
+describes name time ok = record {
+  inner = [];
+  stands = moves.begins;
+  head = is_titled name time ok;
+  all = sym (append-nil _);
+  sums = (begins Format.Gzip).sums;
+  whole = λ is. absurd grind_qf;
+}
+
+-- The same after `entitle`
+pub entitles : (a b c : Bool) (extra name comment : List ℕ) (time hint system : ℕ)
+    → CanHold extra name comment
+    → Stands (with_head (begin Format.Gzip) (entitled a b c extra name comment time hint system)) [] [] 0
+entitles a b c extra name comment time hint system can = record {
+  inner = [];
+  stands = moves.begins;
+  head = is_entitled a b c extra name comment time hint system can;
+  all = sym (append-nil _);
+  sums = (begins Format.Gzip).sums;
+  whole = λ is. absurd grind_qf;
+}
+
+-- At any time, so a caller whose `out` isn't empty gets to the end.
+pub never_more : (e : Wrapped) (taken given : List ℕ) (flushes : ℕ)
+    → Stands e taken given flushes
+    → length given ≤ most (length taken) flushes + around e
+never_more e taken given flushes s =
+    omega (length-append given e.due, ap length s.all,
+      length-append e.head (s.inner ++ ending e.is_over e.sums),
+      length-append s.inner (ending e.is_over e.sums), ap (λ sums. length (ending e.is_over sums)) s.sums,
+      edges e.format e.is_over, body.never_more e.body taken s.inner flushes s.stands)
+  where
+    edges : (f : Format) (b : Bool) → length (ending b (added (fresh f) taken)) ≤ tail f
+    edges Format.Gzip true = omega
+    edges Format.Gzip false = omega
+    edges Format.Zlib true = omega
+    edges Format.Zlib false = omega
+
+-- A `Gunzip` has read `given`, in any parts, and has handed out `sent`.
+mod _ (taken given sent : List ℕ) (rest : List ℕ → Gunzip_answer)
+    (reads : (more : List ℕ) → gz.gunzip (given ++ more) ≡ gz.prepend sent (rest more)) where
+
+  -- The encoder was done, and `is_complete` is true.
+  pub gzip_round_trip : Decodes Format.Gzip taken given → rest [] ≡ some [] → sent ≡ taken
+  unfolding gz.prepend
+  gzip_round_trip whole complete =
+      some-injective _ _
+        (ap some (sym (append-nil sent)) ∙ sym (ap (gz.prepend sent) complete) ∙ sym (reads [])
+          ∙ ap gz.gunzip (append-nil given) ∙ whole.0)
+
+  -- The encoder had flushed, and the decoder has returned `NeedInput`.
+  pub gzip_message : Flushed Format.Gzip given taken → Gunzip_waits rest → sent ≡ taken
+  gzip_message flushed waiting = gz.arrives given sent rest reads waiting taken flushed
+
+-- An `Unzlib` has read `given`, in any parts, and has handed out `sent`.
+mod _ (taken given sent : List ℕ) (rest : List ℕ → Answer)
+    (reads : (more : List ℕ) → stream (given ++ more) ≡ prepend sent (rest more)) where
+
+  -- The encoder was done, and so is the decoder: that is the clause of `unzlib` for `Done`.
+  pub zlib_round_trip : Decodes Format.Zlib taken given → ((left : List ℕ) → rest left ≡ some ([], left)) → sent ≡ taken
+  unfolding and_then
+  zlib_round_trip whole done =
+      sym (append-nil sent)
+      ∙ ap (λ p. p.0)
+          (some-injective _ (taken, []) (sym (ap (prepend sent) (done [])) ∙ sym (reads []) ∙ whole []))
+
+  pub zlib_message : Flushed Format.Zlib given taken → Unzlib_waits rest → sent ≡ taken
+  zlib_message flushed waiting = zz.arrives given sent rest reads waiting taken flushed

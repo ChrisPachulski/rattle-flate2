@@ -1,0 +1,146 @@
+// Made by twin/make.py from a proved .rt file, which is the one to edit. Nothing is proved of this copy.
+// From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+//! A decoder of the zlib format (RFC 1950) that can stop anywhere and go on later. It refuses a preset dictionary.
+//!
+//! In contracts an `Unzlib` is a function: it maps the bytes that are still to come to the output that is still to
+//! come and the bytes after the stream. A new one is the reference, `Rattle.format.specs.Zlib.stream`.
+
+use crate::twin::adler32::Adler32;
+use crate::twin::zinflate::{Inflate, Status as Stop};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// All of the input is taken, and all that it decodes to so far is written. The stream isn't over.
+    NeedInput,
+    /// All of `out` is written, and there may be more.
+    NeedOutput,
+    /// The stream is over. The input that wasn't taken comes after it.
+    Done,
+    /// The stream is malformed.
+    Invalid,
+    /// The checksum at the end isn't that of the output.
+    /// All before it was well formed, but may be damaged as well as this.
+    Mismatch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Progress {
+    /// How many bytes of the input it took
+    pub read: usize,
+    /// How many bytes of the output it wrote
+    pub wrote: usize,
+    pub status: Status,
+}
+
+/// What the next byte is.
+#[derive(Clone, Copy)]
+pub enum Mode {
+    Cmf,
+    /// FLG, after this CMF
+    Flg(u8),
+    Body,
+    /// Byte `.0` of the output's checksum
+    Trailer(usize),
+    Done,
+    Bad,
+    /// Bad, and only the output's checksum was wrong
+    Wrong,
+}
+
+pub struct State {
+    mode: Mode,
+    /// Of the output so far
+    sums: Adler32,
+    body: Inflate,
+}
+
+pub struct Unzlib {
+    state: State,
+}
+
+impl Unzlib {
+    pub fn new() -> Unzlib
+    {
+        Unzlib { state: State { mode: Mode::Cmf, sums: Adler32::new(), body: Inflate::new() } }
+    }
+
+    /// Starts a new stream, in the same memory.
+    pub fn reset(&mut self)
+    {
+        self.state.mode = Mode::Cmf;
+        self.state.sums = Adler32::new();
+        self.state.body.reset();
+    }
+
+    /// Goes on with the next bytes of the stream, until these, the room in `out` or the stream runs out.
+    pub fn feed(&mut self, input: &[u8], out: &mut [u8]) -> Progress
+    {
+        self.state.feed(input, out)
+    }
+}
+
+impl State {
+    fn feed(&mut self, input: &[u8], out: &mut [u8]) -> Progress
+    {
+        let (mut read, mut wrote) = (0, 0);
+        'parts: loop {
+            let status = match self.mode {
+                Mode::Done => Status::Done,
+                Mode::Bad => Status::Invalid,
+                Mode::Wrong => Status::Mismatch,
+                Mode::Body => {
+                    let part = self.body.feed(input.split_at(read).1, out.split_at_mut(wrote).1);
+                    self.sums.update(out.split_at(wrote).1.split_at(part.wrote).0);
+                    read += part.read;
+                    wrote += part.wrote;
+                    match part.status {
+                        Stop::NeedInput => Status::NeedInput,
+                        Stop::NeedOutput => Status::NeedOutput,
+                        Stop::Done => {
+                            self.mode = Mode::Trailer(0);
+                            continue;
+                        }
+                        Stop::Invalid => {
+                            self.mode = Mode::Bad;
+                            Status::Invalid
+                        }
+                    }
+                }
+                _ => {
+                    if read < input.len() {
+                        self.byte(input[read]);
+                        read += 1;
+                        continue;
+                    }
+                    Status::NeedInput
+                }
+            };
+            return Progress { read, wrote, status };
+        }
+    }
+
+    /// Takes one byte of the header or of the checksum.
+    fn byte(&mut self, byte: u8)
+    {
+        self.mode = match self.mode {
+            Mode::Cmf => Mode::Flg(byte),
+            Mode::Flg(cmf) => {
+                let fits = cmf % 16 == 8
+                    && cmf / 16 <= 7
+                    && (cmf as u32 * 256 + byte as u32) % 31 == 0
+                    && byte / 32 % 2 == 0;
+                if fits { Mode::Body } else { Mode::Bad }
+            }
+            Mode::Trailer(at) => {
+                if byte != ((self.sums.value() >> (24 - 8 * at)) % 256) as u8 {
+                    Mode::Wrong
+                } else if at < 3 {
+                    Mode::Trailer(at + 1)
+                } else {
+                    Mode::Done
+                }
+            }
+            mode => mode,
+        };
+    }
+}

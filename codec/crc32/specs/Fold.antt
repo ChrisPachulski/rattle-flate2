@@ -1,0 +1,529 @@
+-- From zstream-rt, commit 4f65d5d5 (Apache-2.0). Changed for rattle_flate2: crate names.
+-- CRC-32 with no tables. Some multiples of the polynomial have few bits, all at whole bytes. So a byte is as good as
+-- nothing, once it is added to the few bytes that are certain distances `ds` after it.
+
+from Prim.Native.Nat use bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.flate2_crc32.specs use
+    byte, near, plus, polynomial, run, run-append, run-next, run-none, shift, shift-even, shift-odd, shifts, wide
+from Rattle.flate2_crc32.specs.Tables use run-word, shifts-add, shifts-bit_xor, shifts-none, swapped
+from Rattle.format.specs.Parser use if◌then◌else◌
+from Rattle.lemmas.specs.Paste use get_or-paste_at, get_or-paste_below, paste
+from native.Bits use
+    bit_xor-div-two-pow, bit_xor-lt-two-pow, bit_xor-zero, bit_xor_assoc, bit_xor_cancel_left, bit_xor_cancel_right,
+    bit_xor_comm, bit_xor_left_comm, bit_xor_self, mul-two-pow-bit_xor, zero-bit_xor
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_or, get_or-append, get_or-drop, get_or-eq_default, get_or-replicate,
+    get_or-take, length, length-drop, length-replicate, length-take_of_le, replicate, take, take-append-drop
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The register after `n` bytes, from 0
+unfoldable pub after : (bytes : ℕ → ℕ) (n : ℕ) → ℕ
+after bytes zero = 0
+after bytes (suc n) = shifts 8 (bit_xor (after bytes n) (bytes n))
+
+-- The register after `n` bytes, by their sums
+unfoldable pub register : (ds : List ℕ) (sums : ℕ → ℕ) (n : ℕ) → ℕ
+register ds sums n = plus ds (after sums n) (after sums) n
+
+-- Each distance is that of another vector, and no more than `reach`.
+unfoldable pub Within : (reach : ℕ) → List ℕ → Type 0
+Within reach [] = Unit {0}
+Within reach (d ∷ ds) = (32 ≤ d × d ≤ reach) × Within reach ds
+
+-- ---- what is added
+
+plus-same : (reach : ℕ) (ds : List ℕ) → Within reach ds → {a a' : ℕ} (f g : ℕ → ℕ) (m n : ℕ) → a ≡ a'
+    → ((d : ℕ) → 32 ≤ d → d ≤ reach → f (m - d) ≡ g (n - d)) → plus ds a f m ≡ plus ds a' g n
+unfolding plus Within
+plus-same reach [] w f g m n e h = e
+plus-same reach (d ∷ ds) w f g m n e h =
+    plus-same reach ds w.1 f g m n (λ i. bit_xor (e i) (h d w.0.0 w.0.1 i)) h
+
+plus-bit_xor : (ds : List ℕ) (a b : ℕ) (f g : ℕ → ℕ) (n : ℕ)
+    → plus ds (bit_xor a b) (λ i. bit_xor (f i) (g i)) n ≡ bit_xor (plus ds a f n) (plus ds b g n)
+unfolding plus
+plus-bit_xor [] a b f g n = refl
+plus-bit_xor (d ∷ ds) a b f g n =
+    ap (λ x. plus ds x (λ i. bit_xor (f i) (g i)) n) (swapped a b (f (n - d)) (g (n - d)))
+    ∙ plus-bit_xor ds (bit_xor a (f (n - d))) (bit_xor b (g (n - d))) f g n
+
+plus-shifts : (k : ℕ) (ds : List ℕ) (a : ℕ) (f : ℕ → ℕ) (n : ℕ)
+    → shifts k (plus ds a f n) ≡ plus ds (shifts k a) (λ i. shifts k (f i)) n
+unfolding plus
+plus-shifts k [] a f n = refl
+plus-shifts k (d ∷ ds) a f n =
+    plus-shifts k ds (bit_xor a (f (n - d))) f n
+    ∙ ap (λ x. plus ds x (λ i. shifts k (f i)) n) (shifts-bit_xor k a (f (n - d)))
+
+plus-out : (ds : List ℕ) (a c : ℕ) (f : ℕ → ℕ) (n : ℕ) → plus ds (bit_xor a c) f n ≡ bit_xor (plus ds a f n) c
+unfolding plus
+plus-out [] a c f n = refl
+plus-out (d ∷ ds) a c f n =
+    ap (λ x. plus ds x f n) (bit_xor_assoc a c _ ∙ ap (bit_xor a) (bit_xor_comm c _) ∙ sym (bit_xor_assoc a _ c))
+    ∙ plus-out ds (bit_xor a (f (n - d))) c f n
+
+-- What is added twice is gone.
+pub plus-plus : (ds : List ℕ) (a : ℕ) (f : ℕ → ℕ) (n : ℕ) → plus ds (plus ds a f n) f n ≡ a
+unfolding plus
+plus-plus [] a f n = refl
+plus-plus (d ∷ ds) a f n =
+    ap (λ x. plus ds x f n) (sym (plus-out ds (bit_xor a (f (n - d))) (f (n - d)) f n)
+      ∙ ap (λ x. plus ds x f n) (bit_xor_cancel_right a (f (n - d))))
+    ∙ plus-plus ds a f n
+
+plus-zeros : (ds : List ℕ) (n : ℕ) → plus ds 0 (λ _. 0) n ≡ 0
+unfolding plus
+plus-zeros [] n = refl
+plus-zeros (d ∷ ds) n = ap (λ x. plus ds x (λ _. 0) n) (bit_xor-zero 0) ∙ plus-zeros ds n
+
+-- ---- the multiple of the polynomial
+
+unfoldable pub sparse : (ds : List ℕ) (reach c : ℕ) → ℕ
+sparse ds reach c = plus ds (shifts (8 * reach) c) (λ m. shifts (8 * m) c) reach
+
+-- These distances are those of a multiple of the polynomial.
+pub record Multiple (ds : List ℕ) (reach : ℕ) : Type 0 where
+  pub within : Within reach ds
+  pub far : 32 ≤ reach
+  pub highest : sparse ds reach (2 ^ 31) ≡ 0
+
+pub near_multiple : Multiple near 608
+unfolding sparse plus shifts shift if◌then◌else◌ Within
+near_multiple = record {within = ((omega, omega), ((omega, omega), ((omega, omega), ((omega, omega), tt)))); far = omega; highest = refl}
+
+pub wide_multiple : Multiple wide 4032
+unfolding sparse plus shifts shift if◌then◌else◌ Within
+wide_multiple = record {within = ((omega, omega), ((omega, omega), ((omega, omega), tt))); far = omega; highest = refl}
+
+sparse-bit_xor : (ds : List ℕ) (reach a b : ℕ)
+    → Within reach ds → sparse ds reach (bit_xor a b) ≡ bit_xor (sparse ds reach a) (sparse ds reach b)
+unfolding sparse
+sparse-bit_xor ds reach a b w =
+    plus-same reach ds w _ _ reach reach (shifts-bit_xor (8 * reach) a b) (λ d _ _. shifts-bit_xor (8 * (reach - d)) a b)
+    ∙ plus-bit_xor ds _ _ _ _ reach
+
+swap : (m n c : ℕ) → shifts m (shifts n c) ≡ shifts n (shifts m c)
+swap m n c = sym (shifts-add n m c) ∙ ap (λ k. shifts k c) {x = n + m} {y = m + n} omega ∙ shifts-add m n c
+
+sparse-shifts : (ds : List ℕ) (reach n c : ℕ) → Within reach ds → sparse ds reach (shifts n c) ≡ shifts n (sparse ds reach c)
+unfolding sparse
+sparse-shifts ds reach n c w =
+    plus-same reach ds w _ _ reach reach (swap (8 * reach) n c) (λ d _ _. swap (8 * (reach - d)) n c)
+    ∙ sym (plus-shifts n ds _ _ reach)
+
+shifts-zero : (n : ℕ) → shifts n 0 ≡ 0
+unfolding shifts shift if◌then◌else◌
+shifts-zero zero = refl
+shifts-zero (suc n) = shifts-zero n
+
+halves : (n k : ℕ) → shifts n (2 ^ (n + k)) ≡ 2 ^ k
+unfolding shifts
+halves zero k = ap (λ m. 2 ^ m) {x = zero + k} {y = k} omega
+halves (suc n) k = ap (shifts n) (shift-even (2 ^ (suc n + k)) (λ odd. absurd (omega (odd, double (n + k), ap (λ m. 2 ^ m) {x = suc n + k} {y = suc (n + k)} omega)))
+      ∙ omega (double (n + k), ap (λ m. 2 ^ m) {x = suc n + k} {y = suc (n + k)} omega)) ∙ halves n k
+  where
+  double : (m : ℕ) → 2 ^ suc m ≡ 2 * 2 ^ m
+  double m = omega
+
+sparse-power : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (k : ℕ) → k ≤ 31 → sparse ds reach (2 ^ k) ≡ 0
+sparse-power {ds} {reach} m k h =
+    ap (sparse ds reach) (sym (halves (31 - k) k) ∙ ap (λ m. shifts (31 - k) (2 ^ m)) {x = 31 - k + k} {y = 31} omega)
+    ∙ sparse-shifts ds reach (31 - k) (2 ^ 31) m.within
+    ∙ ap (shifts (31 - k)) m.highest
+    ∙ shifts-zero (31 - k)
+
+sparse-zero : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → sparse ds reach 0 ≡ 0
+unfolding sparse
+sparse-zero {ds} {reach} m =
+    plus-same reach ds m.within _ _ reach reach (shifts-zero (8 * reach)) (λ d _ _. shifts-zero (8 * (reach - d)))
+    ∙ plus-zeros ds reach
+
+sparse-short : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (n c : ℕ) → n ≤ 32 → c < 2 ^ n → sparse ds reach c ≡ 0
+sparse-short {ds} {reach} m zero c h k = ap (sparse ds reach) {x = c} {y = 0} omega ∙ sparse-zero m
+sparse-short {ds} {reach} m (suc n) c h k =
+    let cases : (c < 2 ^ n) ⊎ (2 ^ n ≤ c) = omega in
+    elim cases [
+      | inl low ↦ sparse-short m n c omega low
+      | inr high ↦
+          let rest : c - 2 ^ n < 2 ^ n = omega (k, high, double n) in
+          ap (sparse ds reach) (omega (high, one n) ∙ sym (mul-two-pow-bit_xor n 1 (c - 2 ^ n) rest))
+          ∙ sparse-bit_xor ds reach (1 * 2 ^ n) (c - 2 ^ n) m.within
+          ∙ both (ap (sparse ds reach) (one n) ∙ sparse-power m n omega) (sparse-short m n (c - 2 ^ n) omega rest)
+    ]
+  where
+  double : (m : ℕ) → 2 ^ suc m ≡ 2 * 2 ^ m
+  double m = omega
+
+  one : (m : ℕ) → 1 * 2 ^ m ≡ 2 ^ m
+  one m = omega
+
+  both : {a b : ℕ} → a ≡ 0 → b ≡ 0 → bit_xor a b ≡ 0
+  both p q = (λ i. bit_xor (p i) (q i)) ∙ bit_xor-zero 0
+
+-- ---- the register
+
+-- A sequence of registers that follows a list of bytes
+pub reads : (registers : ℕ → ℕ) (bytes : List ℕ) (k : ℕ)
+    → ((i : ℕ) → i < length bytes → registers (suc (k + i)) ≡ shifts 8 (bit_xor (registers (k + i)) (byte bytes i)))
+    → run (registers k) bytes ≡ registers (k + length bytes)
+reads registers [] k h = run-none (registers k) ∙ ap registers {x = k} {y = k + 0} omega
+reads registers (x ∷ xs) k h =
+    run-next (registers k) x xs
+    ∙ ap (λ r. run r xs) (
+      (λ i. shifts 8 (bit_xor (registers (here i)) x)) ∙ sym (h 0 omega) ∙ ap (λ n. registers (suc n)) (sym here))
+    ∙ reads registers xs (suc k) (λ i below.
+      ap registers {x = suc (suc k + i)} {y = suc (k + suc i)} omega
+      ∙ h (suc i) omega
+      ∙ ap (λ n. shifts 8 (bit_xor (registers n) (byte xs i))) {x = k + suc i} {y = suc k + i} omega)
+    ∙ ap registers {x = suc k + length xs} {y = k + suc (length xs)} omega
+  where
+  here : k ≡ k + 0
+  here = omega
+
+after-next : (bytes : ℕ → ℕ) (n : ℕ) → after bytes (suc n) ≡ shifts 8 (bit_xor (after bytes n) (bytes n))
+unfolding after
+after-next bytes n = refl
+
+-- One byte more
+pub register-next : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (sums : ℕ → ℕ) (n : ℕ) → reach ≤ n
+    → register ds sums (suc n) ≡ shifts 8 (bit_xor (register ds sums n) (plus ds (sums n) sums n))
+unfolding register
+register-next {ds} {reach} m sums n h =
+    plus-same reach ds m.within (after sums) (λ i. shifts 8 (bit_xor (after sums i) (sums i))) (suc n) n (after-next sums n)
+      (λ d _ below. ap (after sums) {x = suc n - d} {y = suc (n - d)} omega ∙ after-next sums (n - d))
+    ∙ sym (plus-shifts 8 ds _ (λ i. bit_xor (after sums i) (sums i)) n)
+    ∙ ap (shifts 8) (plus-bit_xor ds (after sums n) (sums n) (after sums) sums n)
+
+-- The bytes in two parts
+after-add : (bytes : ℕ → ℕ) (m n : ℕ)
+    → after bytes (m + n) ≡ bit_xor (shifts (8 * n) (after bytes m)) (after (λ i. bytes (m + i)) n)
+unfolding after
+after-add bytes m zero =
+    ap (after bytes) {x = m + 0} {y = m} omega ∙ sym (bit_xor-zero _ ∙ shifts-none (after bytes m))
+after-add bytes m (suc n) =
+    ap (after bytes) {x = m + suc n} {y = suc (m + n)} omega
+    ∙ after-next bytes (m + n)
+    ∙ ap (λ r. shifts 8 (bit_xor r (bytes (m + n)))) (after-add bytes m n)
+    ∙ ap (shifts 8) (bit_xor_assoc _ _ _)
+    ∙ shifts-bit_xor 8 _ _
+    ∙ ap (λ r. bit_xor r (after (λ i. bytes (m + i)) (suc n))) (sym (shifts-add (8 * n) 8 _) ∙ ap (λ k. shifts k (after bytes m)) {x = 8 * n + 8} {y = 8 * suc n} omega)
+
+shift-lt : (c : ℕ) → c < 2 ^ 32 → shift c < 2 ^ 32
+shift-lt c h =
+    let cases : (c % 2 ≡ 0) ⊎ (c % 2 ≡ 1) = omega in
+    elim cases [
+      | inl even ↦ omega (shift-even c (λ odd. absurd omega), h)
+      | inr odd ↦ subst (λ d. d < 2 ^ 32) (sym (shift-odd c odd)) (bit_xor-lt-two-pow 32 (c / 2) polynomial omega omega)
+    ]
+
+shifts-lt : (n c : ℕ) → c < 2 ^ 32 → shifts n c < 2 ^ 32
+unfolding shifts
+shifts-lt zero c h = h
+shifts-lt (suc n) c h = shifts-lt n (shift c) (shift-lt c h)
+
+after-lt : (bytes : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → bytes i < 2 ^ 32) → after bytes n < 2 ^ 32
+unfolding after
+after-lt bytes zero h = omega
+after-lt bytes (suc n) h = shifts-lt 8 _ (bit_xor-lt-two-pow 32 _ _ (after-lt bytes n h) (h n))
+
+-- Only the last sums matter.
+pub register-drop : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (sums : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → sums i < 2 ^ 32)
+    → register ds sums (n + reach) ≡ register ds (λ i. sums (n + i)) reach
+unfolding register sparse
+register-drop {ds} {reach} m sums n h =
+    plus-same reach ds m.within (after sums) (λ k. bit_xor (shifts (8 * k) r) (after later k)) (n + reach) reach
+      (after-add sums n reach)
+      (λ d _ below. ap (after sums) {x = n + reach - d} {y = n + (reach - d)} omega ∙ after-add sums n (reach - d))
+    ∙ plus-bit_xor ds _ _ (λ k. shifts (8 * k) r) (after later) reach
+    ∙ ap (λ x. bit_xor x (register ds later reach)) (sparse-short m 32 r omega (after-lt sums n h))
+    ∙ zero-bit_xor _
+  where
+  r : ℕ
+  r = after sums n
+
+  later : ℕ → ℕ
+  later i = sums (n + i)
+
+same-after : (f g : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ g i) → after f n ≡ after g n
+unfolding after
+same-after f g zero h = refl
+same-after f g (suc n) h = λ i. shifts 8 (bit_xor (same-after f g n (λ j below. h j omega) i) (h n omega i))
+
+pub same-register : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (f g : ℕ → ℕ) (n : ℕ)
+    → ((i : ℕ) → i < n → f i ≡ g i) → register ds f n ≡ register ds g n
+unfolding register
+same-register {ds} {reach} m f g n h =
+    plus-same reach ds m.within (after f) (after g) n n (same-after f g n h) (λ d _ _. same-after f g (n - d) (λ i below. h i omega))
+
+after-zeros : (f : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ 0) → after f n ≡ 0
+unfolding after
+after-zeros f zero h = refl
+after-zeros f (suc n) h =
+    (λ i. shifts 8 (bit_xor (after-zeros f n (λ i below. h i omega) i) (h n omega i))) ∙ shifts-zero 8
+
+pub register-zeros : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (f : ℕ → ℕ) (n : ℕ) → ((i : ℕ) → i < n → f i ≡ 0)
+    → register ds f n ≡ 0
+unfolding register
+register-zeros {ds} {reach} m f n h =
+    plus-same reach ds m.within (after f) (λ _. 0) n n (after-zeros f n h) (λ d _ _. after-zeros f (n - d) (λ i below. h i omega))
+    ∙ plus-zeros ds n
+
+none-yet : (bytes : ℕ → ℕ) → after bytes 0 ≡ 0
+unfolding after
+none-yet bytes = refl
+
+only : (ds : List ℕ) (a n : ℕ) → plus ds a (λ _. 0) n ≡ a
+unfolding plus
+only [] a n = refl
+only (d ∷ ds) a n = ap (λ x. plus ds x (λ _. 0) n) (bit_xor-zero a) ∙ only ds a n
+
+-- Sums that are nothing but a word at the end
+pub register-first : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (f : ℕ → ℕ) (w : ℕ) → w < 2 ^ 32
+    → ((i : ℕ) → i < reach - 4 → f i ≡ 0)
+    → ((i : ℕ) → i < 4 → f (reach - 4 + i) ≡ byte (little_endian 4 w) i) → register ds f reach ≡ shifts 32 w
+unfolding register
+register-first {ds} {reach} m f w short h k =
+    plus-same reach ds m.within (after f) (λ _. 0) reach reach last (λ d few _. after-zeros f (reach - d) (λ i below. h i omega))
+    ∙ only ds (shifts 32 w) reach
+  where
+  word : ℕ → ℕ
+  word = byte (little_endian 4 w)
+
+  next : (m i : ℕ) → m ≡ i → after word (suc m) ≡ shifts 8 (bit_xor (after word m) (byte (little_endian 4 w) i))
+  next m i e = after-next word m ∙ ap (λ j. shifts 8 (bit_xor (after word m) (word j))) e
+
+  last : after f reach ≡ shifts 32 w
+  last =
+      ap (after f) {x = reach} {y = reach - 4 + 4} (omega (m.far))
+      ∙ after-add f (reach - 4) 4
+      ∙ ap (λ r. bit_xor r (after (λ i. f (reach - 4 + i)) 4)) (ap (shifts 32) (after-zeros f (reach - 4) h) ∙ shifts-zero 32)
+      ∙ zero-bit_xor _
+      ∙ same-after (λ i. f (reach - 4 + i)) word 4 k
+      ∙ sym (reads (after word) (little_endian 4 w) 0 (λ i below. next (0 + i) i omega))
+      ∙ ap (λ r. run r (little_endian 4 w)) (none-yet word)
+      ∙ run-word 4 0 w short
+      ∙ ap (shifts 32) (zero-bit_xor w)
+
+-- Its highest bit goes, as the polynomial has it too.
+pub lowered : (c : ℕ) → c / 2 ^ 31 ≡ 1 → bit_xor c polynomial < 2 ^ 31
+lowered c h = omega (bit_xor-div-two-pow 31 c polynomial ∙ ap (λ d. bit_xor d 1) h)
+
+-- The register before a shift, by its highest bit
+pub shift-back : (c b : ℕ) → c < 2 ^ 32
+    → (c / 2 ^ 31 ≡ 1 → b ≡ bit_xor c polynomial * 2 + 1) → (¬ (c / 2 ^ 31 ≡ 1) → b ≡ c * 2) → shift b ≡ c
+shift-back c b h one none =
+    let cases : (c / 2 ^ 31 ≡ 1) ⊎ (c / 2 ^ 31 ≡ 0) = omega in
+    elim cases [
+      | inl high ↦
+          shift-odd b (omega (one high))
+          ∙ ap (λ d. bit_xor d polynomial) {x = b / 2} {y = bit_xor c polynomial} (omega (one high))
+          ∙ bit_xor_cancel_right c polynomial
+      | inr low ↦
+          let even : b ≡ c * 2 = none (λ high. absurd omega) in
+          shift-even b (λ odd. absurd omega) ∙ omega
+    ]
+
+pub shifts-first : (n c : ℕ) → shifts (suc n) c ≡ shifts n (shift c)
+unfolding shifts
+shifts-first n c = refl
+
+-- ---- the loops
+
+pub byte-lt : (l : List ℕ) → ((i x : ℕ) → get_elem? l i ≡ some x → x < 2 ^ 8) → (i : ℕ) → byte l i < 2 ^ 32
+byte-lt l h i =
+    let cases : (i < length l) ⊎ (length l ≤ i) = omega in
+    elim cases [
+      | inl inside ↦ omega (h i (byte l i) (get_elem?-eq-get_or l 0 inside))
+      | inr past ↦ omega (get_or-eq_default l 0 past)
+    ]
+
+-- The sums of the first `count` bytes are made, after the `start` from before.
+pub record Summed (ds : List ℕ) (start : ℕ) (rest before sums : List ℕ) (count : ℕ) : Type 0 where
+  pub whole : count % 32 ≡ 0
+  pub earlier : (i : ℕ) → i < start → byte sums i ≡ byte before i
+  pub made : (i : ℕ) → i < count → byte sums (start + i) ≡ plus ds (byte rest i) (byte sums) (start + i)
+
+pub summed-none : (ds : List ℕ) (start : ℕ) (rest before : List ℕ) → Summed ds start rest before before 0
+summed-none ds start rest before = record {whole = refl; earlier = λ i below. refl; made = λ i below. absurd omega}
+
+pub summed-more : {ds : List ℕ} {reach : ℕ} → Multiple ds reach
+    → (start : ℕ) (rest before sums sums' lane : List ℕ) (count : ℕ)
+    → reach ≤ start
+    → Summed ds start rest before sums count
+    → sums' ≡ paste (start + count) sums lane
+    → length lane ≡ 32
+    → start + count + 32 ≤ length sums
+    → ((i : ℕ) → i < 32 → byte lane i ≡ plus ds (byte rest (count + i)) (byte sums) (count + i + start))
+    → Summed ds start rest before sums' (count + 32)
+summed-more {ds} {reach} m start rest before sums sums' lane count after_reach was is long room adds = record {
+    whole = omega (was.whole);
+    earlier = λ i below. kept i omega ∙ was.earlier i below;
+    made = λ i below.
+      let cases : (i < count) ⊎ (count ≤ i) = omega in
+      elim cases [
+        | inl old ↦ kept (start + i) omega ∙ was.made i old ∙ sym (same (byte rest i) (start + i) omega omega)
+        | inr new ↦
+            ap (λ l. byte l (start + i)) is
+            ∙ get_or-paste_at (start + count) sums lane omega (start + i) omega omega
+            ∙ ap (byte lane) {x = start + i - (start + count)} {y = i - count} omega
+            ∙ adds (i - count) omega
+            ∙ (λ j. plus ds (byte rest (there i new j)) (byte sums) (at i new j))
+            ∙ sym (same (byte rest i) (start + i) omega omega)
+      ];
+  }
+  where
+  there : (i : ℕ) → count ≤ i → count + (i - count) ≡ i
+  there i h = omega
+
+  at : (i : ℕ) → count ≤ i → count + (i - count) + start ≡ start + i
+  at i h = omega
+
+  kept : (i : ℕ) → i < start + count → byte sums' i ≡ byte sums i
+  kept i h = ap (λ l. byte l i) is ∙ get_or-paste_below (start + count) sums lane omega i h
+
+  same : (b n : ℕ) → start ≤ n → n < start + count + 32 → plus ds b (byte sums') n ≡ plus ds b (byte sums) n
+  same b n least most = plus-same reach ds m.within (byte sums') (byte sums) n n refl (λ d few many. kept (n - d) omega)
+
+-- The register goes on by the bytes whose sums are made.
+pub summed-run : {ds : List ℕ} {reach : ℕ} → Multiple ds reach
+    → (start : ℕ) (rest before sums : List ℕ) (size count : ℕ)
+    → reach ≤ start
+    → Summed ds start rest before sums size
+    → count ≤ size
+    → count ≤ length rest
+    → run (register ds (byte before) start) (take count rest) ≡ register ds (byte sums) (start + count)
+summed-run {ds} {reach} m start rest before sums size count after_reach was few fits =
+    ap (λ r. run r (take count rest)) (sym (same-register m (byte sums) (byte before) start was.earlier))
+    ∙ reads (register ds (byte sums)) (take count rest) start (λ i below.
+      register-next m (byte sums) (start + i) omega
+      ∙ ap (λ b. shifts 8 (bit_xor (register ds (byte sums) (start + i)) b))
+          (ap (λ x. plus ds x (byte sums) (start + i)) (was.made i (omega (in_count i below)))
+          ∙ plus-plus ds (byte rest i) (byte sums) (start + i)
+          ∙ sym (get_or-take count rest i 0 (in_count i below))))
+    ∙ ap (register ds (byte sums)) {x = start + length (take count rest)} {y = start + count} (omega (length-take_of_le count rest fits))
+  where
+  in_count : (i : ℕ) → i < length (take count rest) → i < count
+  in_count i h = omega (length-take_of_le count rest fits)
+
+-- The last sums go to the start.
+pub register-moved : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (sums sums' : List ℕ) (from : ℕ)
+    → ((i : ℕ) → byte sums i < 2 ^ 32)
+    → ((i : ℕ) → i < reach → byte sums' i ≡ byte sums (from + i))
+    → register ds (byte sums') reach ≡ register ds (byte sums) (from + reach)
+register-moved {ds} {reach} m sums sums' from short moved =
+    same-register m (byte sums') (λ i. byte sums (from + i)) reach moved ∙ sym (register-drop m (byte sums) from short)
+
+-- A block is done, and its last sums go to the start.
+pub block-done : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (rest before sums sums' : List ℕ) (size : ℕ)
+    → Summed ds reach rest before sums size
+    → size ≤ length rest
+    → ((i : ℕ) → byte sums i < 2 ^ 32)
+    → ((i : ℕ) → i < reach → byte sums' i ≡ byte sums (size + i))
+    → run (register ds (byte sums') reach) (drop size rest) ≡ run (register ds (byte before) reach) rest
+block-done {ds} {reach} m rest before sums sums' size was fits short moved =
+    ap (λ r. run r (drop size rest)) (
+      register-moved m sums sums' size short moved
+      ∙ ap (register ds (byte sums)) {x = size + reach} {y = reach + size} omega
+      ∙ sym (summed-run m reach rest before sums size size omega was omega fits))
+    ∙ sym (run-append (register ds (byte before) reach) (take size rest) (drop size rest))
+    ∙ ap (run (register ds (byte before) reach)) (take-append-drop size rest)
+
+-- The first `count` bytes with these sums are made.
+abbrev pub Plain : (ds : List ℕ) (reach : ℕ) (sums last plain : List ℕ) (count : ℕ) → Type 0
+Plain ds reach sums last plain count =
+    (count % 32 ≡ 0) × ((i : ℕ) → i < count → byte plain i ≡ plus ds (byte sums i) (byte last) (i + reach))
+
+pub plain-more : (ds : List ℕ) (reach : ℕ) (sums last plain plain' lane : List ℕ) (count : ℕ)
+    → Plain ds reach sums last plain count
+    → plain' ≡ paste count plain lane
+    → length lane ≡ 32
+    → count + 32 ≤ length plain
+    → ((i : ℕ) → i < 32 → byte lane i ≡ plus ds (byte sums (count + i)) (byte last) (count + i + reach))
+    → Plain ds reach sums last plain' (count + 32)
+plain-more ds reach sums last plain plain' lane count was is long room adds =
+    (omega (was.0), λ i below.
+      let cases : (i < count) ⊎ (count ≤ i) = omega in
+      ap (λ l. byte l i) is
+      ∙ elim cases [
+        | inl old ↦ get_or-paste_below count plain lane omega i old ∙ was.1 i old
+        | inr new ↦
+            get_or-paste_at count plain lane omega i omega omega
+            ∙ adds (i - count) omega
+            ∙ ap (λ k. plus ds (byte sums k) (byte last) (k + reach)) {x = count + (i - count)} {y = i} omega
+      ])
+
+pub plain-done : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (sums last plain : List ℕ) (count : ℕ)
+    → Plain ds reach sums last plain count
+    → length plain ≤ count
+    → length plain ≡ reach
+    → reach ≤ length sums
+    → last ≡ paste reach (replicate (reach + reach) 0) (take reach sums)
+    → ((i : ℕ) → byte last i < 2 ^ 32)
+    → run 0 plain ≡ register ds (byte sums) reach
+plain-done {ds} {reach} m sums last plain count was done long fits is short =
+    ap (λ r. run r plain) (sym (register-zeros m (byte last) reach zeros))
+    ∙ reads (register ds (byte last)) plain reach (λ i below.
+      register-next m (byte last) (reach + i) omega
+      ∙ ap (λ b. shifts 8 (bit_xor (register ds (byte last) (reach + i)) b))
+          ((λ j. plus ds (copied i omega j) (byte last) (turned i j)) ∙ sym (was.1 i omega)))
+    ∙ ap (register ds (byte last)) {x = reach + length plain} {y = reach + reach} omega
+    ∙ register-drop m (byte last) reach short
+    ∙ same-register m (λ i. byte last (reach + i)) (byte sums) reach copied
+  where
+  part : length (take reach sums) ≡ reach
+  part = length-take_of_le reach sums fits
+
+  zeroes : length (replicate {A = ℕ} (reach + reach) 0) ≡ reach + reach
+  zeroes = length-replicate (reach + reach) 0
+
+  zeros : (i : ℕ) → i < reach → byte last i ≡ 0
+  zeros i h =
+      ap (λ l. byte l i) is
+      ∙ get_or-paste_below reach (replicate (reach + reach) 0) (take reach sums) (omega (part, zeroes)) i h
+      ∙ get_or-replicate 0 0 (reach + reach) omega
+
+  copied : (i : ℕ) → i < reach → byte last (reach + i) ≡ byte sums i
+  copied i h =
+      ap (λ l. byte l (reach + i)) is
+      ∙ get_or-paste_at reach (replicate (reach + reach) 0) (take reach sums) (omega (part, zeroes)) (reach + i) omega (omega part)
+      ∙ ap (byte (take reach sums)) {x = reach + i - reach} {y = i} omega
+      ∙ get_or-take reach sums i 0 h
+
+  turned : (i : ℕ) → reach + i ≡ i + reach
+  turned i = omega
+
+pub start-done : {ds : List ℕ} {reach : ℕ} → Multiple ds reach → (size : ℕ) (sums word : List ℕ) (w r : ℕ)
+    → reach ≤ size → w < 2 ^ 32 → word ≡ little_endian 4 w → length word ≡ 4
+    → sums ≡ paste (reach - 4) (replicate size 0) word → shifts 32 w ≡ r → register ds (byte sums) reach ≡ r
+start-done {ds} {reach} m size sums word w r room short e long is back =
+    register-first m (byte sums) w short
+      (λ i below.
+        ap (λ l. byte l i) is
+        ∙ get_or-paste_below (reach - 4) (replicate size 0) word fits i below
+        ∙ get_or-replicate 0 0 size omega)
+      (λ i below.
+        ap (λ l. byte l (reach - 4 + i)) is
+        ∙ get_or-paste_at (reach - 4) (replicate size 0) word fits (reach - 4 + i) omega (omega long)
+        ∙ (λ j. byte (e j) (same i j)))
+    ∙ back
+  where
+  fits : reach - 4 + length word ≤ length (replicate {A = ℕ} size 0)
+  fits = omega (long, length-replicate {A = ℕ} size 0, m.far)
+
+  same : (i : ℕ) → reach - 4 + i - (reach - 4) ≡ i
+  same i = omega
+
+-- What `copy_within` leaves at the start
+pub moved_to_front : (reach : ℕ) (old new : List ℕ) (a b : ℕ) (rest : List ℕ)
+    → b ≡ a + reach → b ≤ length old → new ≡ take 0 old ++ (take (b - a) (drop a old) ++ rest)
+    → (i : ℕ) → i < reach → byte new i ≡ byte old (a + i)
+moved_to_front reach old new a b rest far fits is i h =
+    ap (λ l. byte l i) is
+    ∙ get_or-append (take (b - a) (drop a old)) rest 0 i
+        (omega (length-take_of_le (b - a) (drop a old) (omega (length-drop a old)), length-drop a old))
+    ∙ get_or-take (b - a) (drop a old) i 0 omega
+    ∙ get_or-drop a old i 0
