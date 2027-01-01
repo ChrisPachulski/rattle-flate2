@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
+
+rattle_library(
+    name = "rattle_flate2",
+    # The proof reads the layouts of the types in this crate's constants.
+    const_eval = True,
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)
+
+# The unit tests, compiled by Rattle: bazel test //:rattle_flate2_test
+rattle_test(
+    name = "rattle_flate2_test",
+    crate = ":rattle_flate2",
+    proved = False,
+)

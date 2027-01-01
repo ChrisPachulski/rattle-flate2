@@ -1,0 +1,9 @@
+[package]
+name = "rattle_flate2"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "gzip, zlib and raw deflate in Rattle and Rust, with the API of flate2"
+publish = false
+
+[dependencies]
